@@ -18,6 +18,11 @@ sourceDistIncubating := false
 ThisBuild / evictionErrorLevel := Level.Info
 ThisBuild / resolvers += Resolver.ApacheMavenSnapshotsRepo
 ThisBuild / reproducibleBuildsCheckResolver := Resolver.ApacheMavenStagingRepo
+
+// Scala 2 inlining can retain stale method bodies during incremental compilation.
+ThisBuild / pekkoInlineEnabled :=
+  sys.props.get("pekko.scala2.optimizer").contains("true") && !sys.props.contains("pekko.no.inline")
+
 ThisBuild / javafmtFormatterCompatibleJavaVersion := 17
 
 ThisBuild / JupiterKeys.junitJupiterVersion := "6.1.0"
