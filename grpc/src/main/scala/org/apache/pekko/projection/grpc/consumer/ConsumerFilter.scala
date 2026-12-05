@@ -98,6 +98,15 @@ object ConsumerFilter extends ExtensionId[ConsumerFilter] {
   sealed trait FilterCriteria
   sealed trait RemoveCriteria extends FilterCriteria
 
+  // Entity ids can contain line terminators; an unqualified dot would miss them.
+  private val AllEntityIds = Set("(?s).*")
+
+  /** Exclude live events for every entity unless an include criterion matches. */
+  val excludeAll: FilterCriteria = ExcludeRegexEntityIds(AllEntityIds)
+
+  /** Remove [[excludeAll]] from the current filter without clearing the other criteria. */
+  val removeExcludeAll: RemoveCriteria = RemoveExcludeRegexEntityIds(AllEntityIds)
+
   /**
    * Exclude events with any of the given tags,
    * unless there is a matching include filter that overrides the exclude.
