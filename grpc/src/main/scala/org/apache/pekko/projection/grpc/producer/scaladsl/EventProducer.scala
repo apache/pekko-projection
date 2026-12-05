@@ -33,6 +33,7 @@ import pekko.persistence.query.typed.scaladsl.EventsBySliceQuery
 import pekko.persistence.query.typed.scaladsl.EventsBySliceStartingFromSnapshotsQuery
 import pekko.projection.grpc.internal.EventProducerServiceImpl
 import pekko.projection.grpc.internal.EventProducerServiceImpl.StreamQueries
+import pekko.projection.grpc.internal.TopicFilter
 import pekko.projection.grpc.internal.proto.EventProducerServicePowerApiHandler
 import pekko.projection.grpc.producer.EventProducerSettings
 import pekko.projection.grpc.producer.javadsl.{ Transformation => JTransformation }
@@ -84,6 +85,16 @@ object EventProducer {
     require(entityType.nonEmpty, "Entity type name must not be empty")
     require(streamId.nonEmpty, "Stream id must not be empty")
     require(producerFilter ne null, "Producer filter must not be null")
+
+    /**
+     * Replace the producer filter with a topic expression against tags with the configured topic prefix.
+     * `+` matches one level, and a final `#` matches zero or more levels. A lone `#` includes all events,
+     * even if they are not tagged with a topic. Like other producer filters, this does not filter replay.
+     *
+     * @since 2.0.0
+     */
+    def withTopicProducerFilter(topicExpression: String): EventProducerSource =
+      withProducerFilter[Any](TopicFilter(topicExpression, settings.topicTagPrefix))
 
     def withProducerFilter[Event](producerFilter: EventEnvelope[Event] => Boolean): EventProducerSource =
       new EventProducerSource(
