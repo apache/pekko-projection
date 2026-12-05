@@ -23,6 +23,7 @@ import scala.collection.immutable
 import scala.concurrent.Await
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
+import scala.concurrent.Promise
 import scala.concurrent.duration._
 
 import org.apache.pekko
@@ -51,6 +52,7 @@ import pekko.projection.TestStatusObserver.OffsetProgress
 import pekko.projection.internal.AtLeastOnce
 import pekko.projection.internal.NoopStatusObserver
 import pekko.projection.internal.SingleHandlerStrategy
+import pekko.projection.r2dbc.internal.OffsetPidSeqNr
 import pekko.projection.r2dbc.internal.R2dbcOffsetStore
 import pekko.projection.r2dbc.internal.R2dbcProjectionImpl
 import pekko.projection.r2dbc.internal.mysql.MySQLR2dbcOffsetStore
@@ -65,6 +67,7 @@ import pekko.projection.testkit.scaladsl.TestSourceProvider
 import pekko.stream.scaladsl.FlowWithContext
 import pekko.stream.scaladsl.Source
 import pekko.stream.testkit.TestSubscriber
+import io.r2dbc.spi.R2dbcException
 import org.scalatest.wordspec.AnyWordSpecLike
 import org.slf4j.LoggerFactory
 
@@ -163,6 +166,33 @@ class R2dbcTimestampOffsetProjectionSpec
       sourceProvider: TestTimestampSourceProvider): R2dbcOffsetStore =
     R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, settings, r2dbcExecutor)
   private val projectionTestKit = ProjectionTestKit(system)
+
+  private def observeRecovery(onError: (EventEnvelope[String], Throwable) => Unit = (_, _) => ()) = {
+    val status = createTestProbe[TestStatusObserver.Status]()
+    val progress = createTestProbe[OffsetProgress[Envelope]]()
+    val processed = new AtomicInteger
+    val reported = new AtomicInteger
+    val observer = new R2dbcTestStatusObserver(status.ref, progress.ref) {
+      override def afterProcess(projectionId: ProjectionId, envelope: EventEnvelope[String]): Unit = {
+        val _ = processed.incrementAndGet()
+      }
+
+      override def offsetProgress(projectionId: ProjectionId, envelope: EventEnvelope[String]): Unit = {
+        reported.incrementAndGet()
+        super.offsetProgress(projectionId, envelope)
+      }
+
+      override def error(
+          projectionId: ProjectionId,
+          envelope: EventEnvelope[String],
+          cause: Throwable,
+          recoveryStrategy: HandlerRecoveryStrategy): Unit = {
+        onError(envelope, cause)
+        super.error(projectionId, envelope, cause, recoveryStrategy)
+      }
+    }
+    (observer, progress, processed, reported)
+  }
 
   override protected def beforeAll(): Unit = {
     super.beforeAll()
@@ -801,6 +831,402 @@ class R2dbcTimestampOffsetProjectionSpec
       reopened.readOffset[TimestampOffset]().futureValue.map(_.timestamp) shouldBe Some(start.plusMillis(2))
       reopened.storedSeqNr(firstPid) shouldBe 2L
       reopened.storedSeqNr(secondPid) shouldBe 1L
+    }
+
+    List(
+      ("skip", HandlerRecoveryStrategy.skip, 1),
+      ("retry-and-skip", HandlerRecoveryStrategy.retryAndSkip(1, 10.millis), 2)).foreach {
+      case (name, strategy, expectedAttempts) =>
+        s"persist accepted offsets before restarting a grouped async projection after $name" in {
+          val projectionId = genRandomProjectionId()
+          val firstPid = "entity|a"
+          val filteredPid = "entity|b"
+          val missingPid = "entity|c"
+          val start = TestClock.nowMicros().instant()
+          val firstHandled = createEnvelope(firstPid, 1, start, "a1")
+          val envelopes = Vector(
+            createEnvelope(missingPid, 3, start.minusMillis(1), "c3"),
+            backtrackingEnvelope(firstHandled),
+            markAsFilteredEvent(createEnvelope(filteredPid, 1, start.plusMillis(1), "b1")),
+            createEnvelope(firstPid, 2, start.plusMillis(2), "a2"),
+            createEnvelope(missingPid, 4, start.plusMillis(3), "c4"))
+          val input = TestSourceProvider[TimestampOffset, EventEnvelope[String]](
+            Source(envelopes),
+            _.offset.asInstanceOf[TimestampOffset]).withAllowCompletion(true)
+          val sourceProvider =
+            new TestTimestampSourceProvider(Vector(firstHandled), input, persistenceExt.numberOfSlices - 1)
+          val seed = TimestampOffset(start.minusMillis(2), Instant.EPOCH, Map(missingPid -> 1L))
+          createOffsetStore(projectionId, sourceProvider)
+            .saveOffset(OffsetPidSeqNr(seed, missingPid, 1L))
+            .futureValue shouldBe Done
+
+          val attempts = new AtomicInteger
+          val failedGroup = createTestProbe[Seq[String]]()
+          val failure = TestException("failed group")
+          val errors = createTestProbe[(EventEnvelope[String], Throwable)]()
+          val errorCount = new AtomicInteger
+          val (observer, progress, processed, reported) = observeRecovery { (envelope, cause) =>
+            errorCount.incrementAndGet()
+            errors.ref ! (envelope -> cause)
+          }
+          val projection = R2dbcProjection
+            .groupedWithinAsync(
+              projectionId,
+              Some(settings),
+              sourceProvider,
+              handler = () =>
+                Handler[Seq[EventEnvelope[String]]] { batch =>
+                  attempts.incrementAndGet()
+                  failedGroup.ref ! batch.map(_.event)
+                  if (expectedAttempts == 1) throw failure
+                  else Future.failed(failure)
+                })
+            .withGroup(envelopes.size, 1.minute)
+            .withRecoveryStrategy(strategy)
+            .withStatusObserver(observer)
+
+          projectionTestKit.runWithTestSink(projection) { sink =>
+            sink.request(2).expectNext(Done).expectComplete()
+          }
+          failedGroup.receiveMessages(expectedAttempts).foreach(_ shouldBe Seq("a1", "a2"))
+          attempts.get() shouldBe expectedAttempts
+          errors.receiveMessages(expectedAttempts).foreach { case (envelope, cause) =>
+            (envelope should be).theSameInstanceAs(firstHandled)
+            (cause should be).theSameInstanceAs(failure)
+          }
+          errorCount.get() shouldBe expectedAttempts
+          progress.expectMessage(OffsetProgress(Envelope(firstPid, 2, "a2")))
+          reported.get() shouldBe 1
+          processed.get() shouldBe 0
+
+          val reopened = createOffsetStore(projectionId, sourceProvider)
+          reopened.readOffset[TimestampOffset]().futureValue.map(_.timestamp) shouldBe Some(start.plusMillis(2))
+          reopened.storedSeqNr(firstPid) shouldBe 2L
+          reopened.storedSeqNr(filteredPid) shouldBe 1L
+          reopened.storedSeqNr(missingPid) shouldBe 1L
+
+          // Replay even the old timestamps so the restarted projection itself must reject duplicates.
+          val replayed = envelopes ++ Vector(
+            createEnvelope(firstPid, 3, start.plusMillis(4), "a3"),
+            createEnvelope(filteredPid, 2, start.plusMillis(5), "b2"),
+            createEnvelope(missingPid, 2, start.plusMillis(6), "c2"))
+          val resumedGroup = createTestProbe[Seq[String]]()
+          val restarted = R2dbcProjection
+            .groupedWithinAsync(
+              projectionId,
+              Some(settings),
+              createBacktrackingSourceProvider(replayed),
+              handler = () =>
+                Handler[Seq[EventEnvelope[String]]] { batch =>
+                  resumedGroup.ref ! batch.map(_.event)
+                  Future.successful(Done)
+                })
+            .withGroup(replayed.size, 1.minute)
+
+          projectionTestKit.runWithTestSink(restarted) { sink =>
+            sink.request(2).expectNext(Done).expectComplete()
+          }
+          resumedGroup.expectMessage(Seq("a3", "b2", "c2"))
+        }
+    }
+
+    List(false, true).foreach { failWhileLoading =>
+      val outcome = if (failWhileLoading) "fail without skipping a query error" else "reuse the loaded group on retry"
+      s"verify grouped async recovery can $outcome" in {
+        val projectionId = genRandomProjectionId()
+        val pid = "entity|retry"
+        val start = TestClock.nowMicros().instant()
+        val envelope = createEnvelope(pid, 1, start, "e1")
+        val source = TestSourceProvider[TimestampOffset, EventEnvelope[String]](
+          Source.single(backtrackingEnvelope(envelope)),
+          _.offset.asInstanceOf[TimestampOffset]).withAllowCompletion(true)
+        val failure = TestException("query or handler error")
+        val loads = new AtomicInteger
+        val sourceProvider =
+          new TestTimestampSourceProvider(Vector(envelope), source, persistenceExt.numberOfSlices - 1) {
+            override def loadEnvelope[Event](persistenceId: String, sequenceNr: Long): Future[EventEnvelope[Event]] = {
+              loads.incrementAndGet()
+              if (failWhileLoading) Future.failed(failure)
+              else super.loadEnvelope[Event](persistenceId, sequenceNr)
+            }
+          }
+        val calls = new AtomicInteger
+        val (observer, progress, processed, reported) = observeRecovery()
+        val projection = R2dbcProjection
+          .groupedWithinAsync(
+            projectionId,
+            Some(settings),
+            sourceProvider,
+            handler = () =>
+              Handler[Seq[EventEnvelope[String]]] { _ =>
+                if (calls.incrementAndGet() == 1) Future.failed(failure)
+                else Future.successful(Done)
+              })
+          .withGroup(1, 1.minute)
+          .withRecoveryStrategy(HandlerRecoveryStrategy.retryAndSkip(1, 10.millis))
+          .withStatusObserver(observer)
+
+        projectionTestKit.runWithTestSink(projection) { sink =>
+          sink.request(2)
+          if (failWhileLoading) (sink.expectError() should be).theSameInstanceAs(failure)
+          else sink.expectNext(Done).expectComplete()
+        }
+
+        loads.get() shouldBe 1
+        val timestamp =
+          createOffsetStore(projectionId, sourceProvider).readOffset[TimestampOffset]().futureValue.map(_.timestamp)
+        if (failWhileLoading) {
+          calls.get() shouldBe 0
+          processed.get() shouldBe 0
+          reported.get() shouldBe 0
+          timestamp shouldBe None
+        } else {
+          calls.get() shouldBe 2
+          processed.get() shouldBe 1
+          progress.expectMessage(OffsetProgress(Envelope(pid, 1, "e1")))
+          reported.get() shouldBe 1
+          timestamp shouldBe Some(start)
+        }
+      }
+    }
+
+    "report only loaded, handled envelopes after a grouped async checkpoint commits" in {
+      val projectionId = genRandomProjectionId()
+      val pid = "entity|handled"
+      val missingPid = "entity|missing"
+      val filteredPid = "entity|filtered"
+      val start = TestClock.nowMicros().instant()
+      val first = createEnvelope(pid, 1, start, "a1")
+      val envelopes = Vector(
+        backtrackingEnvelope(first),
+        createEnvelope(missingPid, 3, start.plusMillis(1), "c3"),
+        createEnvelope(pid, 2, start.plusMillis(2), "a2"),
+        markAsFilteredEvent(createEnvelope(filteredPid, 1, start.plusMillis(3), "b1")))
+      val input = TestSourceProvider[TimestampOffset, EventEnvelope[String]](Source(envelopes),
+        _.offset.asInstanceOf[TimestampOffset]).withAllowCompletion(true)
+      val sourceProvider = new TestTimestampSourceProvider(Vector(first), input, persistenceExt.numberOfSlices - 1)
+      val seed = TimestampOffset(start.minusMillis(1), Instant.EPOCH, Map(missingPid -> 1L))
+      createOffsetStore(projectionId, sourceProvider)
+        .saveOffset(OffsetPidSeqNr(seed, missingPid, 1L))
+        .futureValue shouldBe Done
+
+      val status = createTestProbe[TestStatusObserver.Status]()
+      val progressed = createTestProbe[OffsetProgress[Envelope]]()
+      val processed = createTestProbe[EventEnvelope[String]]()
+      val processedCount = new AtomicInteger
+      val observer = new R2dbcTestStatusObserver(status.ref, progressed.ref) {
+        override def afterProcess(projectionId: ProjectionId, envelope: EventEnvelope[String]): Unit = {
+          processedCount.incrementAndGet()
+          processed.ref ! envelope
+        }
+      }
+      val handled = createTestProbe[Seq[String]]()
+      val projection = R2dbcProjection
+        .groupedWithinAsync(
+          projectionId,
+          Some(settings),
+          sourceProvider,
+          handler = () =>
+            Handler[Seq[EventEnvelope[String]]] { batch =>
+              handled.ref ! batch.map(_.event)
+              Future.successful(Done)
+            })
+        .withGroup(envelopes.size, 1.minute)
+        .withStatusObserver(observer)
+
+      projectionTestKit.runWithTestSink(projection) { sink =>
+        sink.request(2).expectNext(Done).expectComplete()
+      }
+
+      handled.expectMessage(Seq("a1", "a2"))
+      processedCount.get() shouldBe 2
+      val observed = processed.receiveMessages(2)
+      (observed.head should be).theSameInstanceAs(first)
+      (observed.last should be).theSameInstanceAs(envelopes(2))
+      progressed.expectMessage(OffsetProgress(Envelope(filteredPid, 1, "b1")))
+      val reopened = createOffsetStore(projectionId, sourceProvider)
+      reopened.readOffset[TimestampOffset]().futureValue.map(_.timestamp) shouldBe Some(start.plusMillis(3))
+      reopened.storedSeqNr(pid) shouldBe 2L
+      reopened.storedSeqNr(missingPid) shouldBe 1L
+      reopened.storedSeqNr(filteredPid) shouldBe 1L
+    }
+
+    "drain the running group without checkpointing a buffered filtered group after stop" in {
+      val projectionId = genRandomProjectionId()
+      val pid = "entity|running"
+      val filteredPid = "entity|buffered"
+      val start = TestClock.nowMicros().instant()
+      val envelopes = Vector(
+        createEnvelope(pid, 1, start, "a1"),
+        createEnvelope(pid, 2, start.plusMillis(1), "a2"),
+        markAsFilteredEvent(createEnvelope(filteredPid, 1, start.plusMillis(2), "b1")))
+      val sourceProvider = createSourceProvider(envelopes, complete = false)
+      val status = createTestProbe[TestStatusObserver.Status]()
+      val progressed = createTestProbe[OffsetProgress[Envelope]]()
+      val tailSeen = createTestProbe[Done]()
+      val observer = new R2dbcTestStatusObserver(status.ref, progressed.ref) {
+        override def beforeProcess(projectionId: ProjectionId, envelope: EventEnvelope[String]): Unit =
+          if (envelope.persistenceId == filteredPid) tailSeen.ref ! Done
+      }
+      val handling = createTestProbe[Seq[String]]()
+      val handlerDone = Promise[Done]()
+      val projection = R2dbcProjection
+        .groupedWithinAsync(
+          projectionId,
+          Some(settings),
+          sourceProvider,
+          handler = () =>
+            Handler[Seq[EventEnvelope[String]]] { batch =>
+              handling.ref ! batch.map(_.event)
+              handlerDone.future
+            })
+        .withGroup(2, 1.minute)
+        .withStatusObserver(observer)
+
+      val running = projection.run()
+      try {
+        handling.expectMessage(Seq("a1", "a2"))
+        tailSeen.expectMessage(Done)
+      } finally {
+        val stopped = running.stop()
+        handlerDone.success(Done)
+        stopped.futureValue shouldBe Done
+      }
+
+      progressed.expectMessage(OffsetProgress(Envelope(pid, 2, "a2")))
+      val reopened = createOffsetStore(projectionId, sourceProvider)
+      reopened.readOffset[TimestampOffset]().futureValue.map(_.timestamp) shouldBe Some(start.plusMillis(1))
+      reopened.storedSeqNr(pid) shouldBe 2L
+      reopened.storedSeqNr(filteredPid) shouldBe 0L
+    }
+
+    "verify grouped async recovery does not report progress for already stored envelopes" in {
+      val projectionId = genRandomProjectionId()
+      val pid = "entity|duplicate"
+      val envelope = createEnvelopes(pid, 1).head
+      val sourceProvider = createBacktrackingSourceProvider(Vector(envelope))
+      createOffsetStore(projectionId, sourceProvider).saveOffset(OffsetPidSeqNr(envelope.offset, pid,
+        1L)).futureValue shouldBe Done
+
+      val calls = new AtomicInteger
+      val (observer, _, processed, reported) = observeRecovery()
+      val projection = R2dbcProjection
+        .groupedWithinAsync(
+          projectionId,
+          Some(settings),
+          sourceProvider,
+          handler = () =>
+            Handler[Seq[EventEnvelope[String]]] { _ =>
+              calls.incrementAndGet()
+              Future.successful(Done)
+            })
+        .withGroup(1, 1.minute)
+        .withStatusObserver(observer)
+
+      projectionTestKit.runWithTestSink(projection) { sink =>
+        sink.request(2).expectNext(Done).expectComplete()
+      }
+      calls.get() shouldBe 0
+      processed.get() shouldBe 0
+      reported.get() shouldBe 0
+    }
+
+    "verify grouped async recovery does not save a skipped offset after stopping during a retry" in {
+      val projectionId = genRandomProjectionId()
+      val sourceProvider = createSourceProvider(createEnvelopes("entity|stop", 1), complete = false)
+      val retryStarted = createTestProbe[Done]()
+      val retryOutcome = Promise[Done]()
+      val failure = TestException("failed group")
+      val calls = new AtomicInteger
+      val projection = R2dbcProjection
+        .groupedWithinAsync(
+          projectionId,
+          Some(settings),
+          sourceProvider,
+          handler = () =>
+            Handler[Seq[EventEnvelope[String]]] { _ =>
+              if (calls.incrementAndGet() == 1) Future.failed(failure)
+              else {
+                retryStarted.ref ! Done
+                retryOutcome.future
+              }
+            })
+        .withGroup(1, 1.minute)
+        .withRecoveryStrategy(HandlerRecoveryStrategy.retryAndSkip(1, 10.millis))
+
+      val running = projection.run()
+      try retryStarted.expectMessage(Done)
+      finally {
+        val stopped = running.stop()
+        retryOutcome.tryFailure(failure)
+        stopped.futureValue shouldBe Done
+      }
+      calls.get() shouldBe 2
+      createOffsetStore(projectionId, sourceProvider).readOffset[TimestampOffset]().futureValue shouldBe None
+    }
+
+    if (settings.dialect == Dialect.Postgres) {
+      List(false, true).foreach { failInHandler =>
+        val stage = if (failInHandler) "skip" else "success"
+        s"verify grouped async recovery rolls back a failed PostgreSQL checkpoint commit after handler $stage" in {
+          val table = "projection_recovery_" + UUID.randomUUID().toString.replace("-", "")
+          val txSettings = settings.withTimestampOffsetTable(table).withOffsetBatchSize(1)
+          val qualifiedTable = txSettings.timestampOffsetTableWithSchema
+          val projectionId = genRandomProjectionId()
+          val start = TestClock.nowMicros().instant()
+          val envelopes = Vector(
+            createEnvelope("entity|a", 1, start, "a1"),
+            createEnvelope("entity|b", 1, start.plusMillis(1), "b1"))
+          val sourceProvider = createSourceProvider(envelopes)
+
+          // Both inserts can succeed. Only commit checks the additional unique constraint.
+          r2dbcExecutor
+            .executeDdl("create deferred checkpoint constraint") { conn =>
+              conn.createStatement(s"CREATE TABLE $qualifiedTable (LIKE ${settings.timestampOffsetTableWithSchema} " +
+                "INCLUDING ALL, UNIQUE (projection_name, seq_nr) DEFERRABLE INITIALLY DEFERRED)")
+            }
+            .futureValue
+
+          try {
+            val handled = createTestProbe[Seq[String]]()
+            val calls = new AtomicInteger
+            val (observer, _, processed, reported) = observeRecovery()
+            val projection = R2dbcProjection
+              .groupedWithinAsync(
+                projectionId,
+                Some(txSettings),
+                sourceProvider,
+                handler = () =>
+                  Handler[Seq[EventEnvelope[String]]] { batch =>
+                    calls.incrementAndGet()
+                    handled.ref ! batch.map(_.event)
+                    if (failInHandler) Future.failed(TestException("failed group"))
+                    else Future.successful(Done)
+                  })
+              .withGroup(envelopes.size, 1.minute)
+              .withRecoveryStrategy(HandlerRecoveryStrategy.retryAndSkip(1, 10.millis))
+              .withStatusObserver(observer)
+
+            projectionTestKit.runWithTestSink(projection) { sink =>
+              val cause = sink.request(1).expectError()
+              cause shouldBe a[R2dbcException]
+              cause.asInstanceOf[R2dbcException].getSqlState shouldBe "23505"
+            }
+            val expectedAttempts = if (failInHandler) 2 else 1
+            handled.receiveMessages(expectedAttempts).foreach(_ shouldBe Seq("a1", "b1"))
+            calls.get() shouldBe expectedAttempts
+            processed.get() shouldBe 0
+            reported.get() shouldBe 0
+            val reopened =
+              R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, txSettings, r2dbcExecutor)
+            reopened.readOffset[TimestampOffset]().futureValue shouldBe None
+          } finally {
+            r2dbcExecutor
+              .executeDdl("drop deferred checkpoint constraint")(_.createStatement(s"DROP TABLE $qualifiedTable"))
+              .futureValue
+          }
+        }
+      }
     }
 
     "filter duplicates for grouped async projection" in {
