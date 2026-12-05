@@ -87,8 +87,22 @@ has no saved offset. The supplier is not called if a saved offset exists. It can
 restarts before it has saved an offset, or after an offset is explicitly cleared. Supply a stable starting
 offset if those attempts should start at the same point.
 
+Pass the read journal query itself to the initial-offset overload. Resolve it with `PersistenceQuery`,
+including your custom read-journal configuration if needed.
+
+Scala
+:  @@snip [EventSourcedDocExample.scala](/examples/src/test/scala/docs/eventsourced/EventSourcedDocExample.scala) { #initialQueryOffset }
+
+Java
+:  @@snip [EventSourcedBySlicesDocExample.java](/examples/src/test/java/jdocs/eventsourced/EventSourcedBySlicesDocExample.java) { #initialQueryOffset }
+
 A failure to read the saved offset, or a failure from the supplier, fails that start attempt. The supplied
 offset is a query-start hint, not a saved checkpoint or a promise to skip all earlier events. It does not
 mark any events as processed or disable the read journal or projection's normal backtracking, replay, or
 sequence validation. For example, with R2DBC a timestamp offset does not seed expected sequence numbers:
-the projection can still validate a gap against earlier events or replay events before that timestamp.
+the projection can read an earlier event through backtracking before accepting its successor. If an earlier event
+needed for sequence validation is not reached, the projection can reject the successor and restart without a saved
+offset. Use a starting point that allows the necessary history to be read.
+
+The supplier does not replace an existing checkpoint. Use @ref:[Projection management](management.md) for an
+intentional change to a running projection's stored offset.

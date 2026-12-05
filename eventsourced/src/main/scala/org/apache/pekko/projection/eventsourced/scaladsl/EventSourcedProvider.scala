@@ -96,25 +96,6 @@ object EventSourcedProvider {
     eventsBySlices(system, eventsBySlicesQuery, entityType, minSlice, maxSlice)
   }
 
-  /**
-   * Create an events-by-slices source with a fallback query offset when the projection has no stored offset.
-   * See the overload that takes an EventsBySliceQuery for the fallback semantics.
-   *
-   * @since 2.0.0
-   */
-  def eventsBySlices[Event](
-      system: ActorSystem[?],
-      readJournalPluginId: String,
-      entityType: String,
-      minSlice: Int,
-      maxSlice: Int,
-      initialOffset: () => Future[Offset])
-      : SourceProvider[Offset, pekko.persistence.query.typed.EventEnvelope[Event]] = {
-    val eventsBySlicesQuery =
-      PersistenceQuery(system).readJournalFor[EventsBySliceQuery](readJournalPluginId)
-    eventsBySlices(system, eventsBySlicesQuery, entityType, minSlice, maxSlice, initialOffset)
-  }
-
   def eventsBySlices[Event](
       system: ActorSystem[?],
       readJournalPluginId: String,
@@ -127,26 +108,6 @@ object EventSourcedProvider {
     eventsBySlices(system, eventsBySlicesQuery, entityType, minSlice, maxSlice)
   }
 
-  /**
-   * Create an events-by-slices source with a fallback query offset when the projection has no stored offset.
-   * See the overload that takes an EventsBySliceQuery for the fallback semantics.
-   *
-   * @since 2.0.0
-   */
-  def eventsBySlices[Event](
-      system: ActorSystem[?],
-      readJournalPluginId: String,
-      readJournalConfig: Config,
-      entityType: String,
-      minSlice: Int,
-      maxSlice: Int,
-      initialOffset: () => Future[Offset])
-      : SourceProvider[Offset, pekko.persistence.query.typed.EventEnvelope[Event]] = {
-    val eventsBySlicesQuery =
-      PersistenceQuery(system).readJournalFor[EventsBySliceQuery](readJournalPluginId, readJournalConfig)
-    eventsBySlices(system, eventsBySlicesQuery, entityType, minSlice, maxSlice, initialOffset)
-  }
-
   def eventsBySlices[Event](
       system: ActorSystem[?],
       eventsBySlicesQuery: EventsBySliceQuery,
@@ -157,6 +118,9 @@ object EventSourcedProvider {
 
   /**
    * Create an events-by-slices source with a fallback query offset.
+   *
+   * Resolve the read journal with PersistenceQuery before calling this overload. This also supports a
+   * custom read-journal configuration without changing the existing factory overloads.
    *
    * The supplier is called only when reading the stored offset succeeds but finds no offset. It can be called
    * again after a restart if no offset has been stored. A supplier failure fails source creation; it is not
@@ -190,6 +154,8 @@ object EventSourcedProvider {
           private[pekko] override def triggerReplay(persistenceId: String, fromSeqNr: Long): Unit =
             query.triggerReplay(persistenceId, fromSeqNr)
         }
+      case _ if initialOffset.isEmpty =>
+        new EventsBySlicesSourceProvider(eventsBySlicesQuery, entityType, minSlice, maxSlice, system)
       case _ =>
         new EventsBySlicesSourceProvider(eventsBySlicesQuery, entityType, minSlice, maxSlice, system, initialOffset)
     }
@@ -234,6 +200,15 @@ object EventSourcedProvider {
       with BySlicesSourceProvider
       with EventTimestampQuery
       with LoadEventQuery {
+
+    def this(
+        eventsBySlicesQuery: EventsBySliceQuery,
+        entityType: String,
+        minSlice: Int,
+        maxSlice: Int,
+        system: ActorSystem[?]) =
+      this(eventsBySlicesQuery, entityType, minSlice, maxSlice, system, None)
+
     implicit val executionContext: ExecutionContext = system.executionContext
 
     override def source(offset: () => Future[Option[Offset]])

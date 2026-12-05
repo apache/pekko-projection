@@ -14,8 +14,10 @@
 package jdocs.eventsourced;
 
 import java.util.List;
+// #initialQueryOffset
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
+// #initialQueryOffset
 import org.apache.pekko.actor.typed.ActorSystem;
 import org.apache.pekko.actor.typed.javadsl.Behaviors;
 // #eventsBySlicesSourceProvider
@@ -26,6 +28,11 @@ import org.apache.pekko.projection.eventsourced.javadsl.EventSourcedProvider;
 import org.apache.pekko.projection.javadsl.SourceProvider;
 
 // #eventsBySlicesSourceProvider
+// #initialQueryOffset
+import org.apache.pekko.persistence.query.PersistenceQuery;
+import org.apache.pekko.persistence.query.typed.javadsl.EventsBySliceQuery;
+
+// #initialQueryOffset
 
 public interface EventSourcedBySlicesDocExample {
 
@@ -58,11 +65,16 @@ public interface EventSourcedBySlicesDocExample {
 
   }
 
+  // #initialQueryOffset
   public static SourceProvider<Offset, EventEnvelope<ShoppingCart.Event>> withInitialOffset(
       ActorSystem<?> system, String entityType, int minSlice, int maxSlice, Offset initialOffset) {
+    EventsBySliceQuery query =
+        PersistenceQuery.get(system)
+            .getReadJournalFor(EventsBySliceQuery.class, R2dbcReadJournal.Identifier());
     Supplier<CompletableFuture<Offset>> readInitialOffset =
         () -> CompletableFuture.completedFuture(initialOffset);
     return EventSourcedProvider.eventsBySlices(
-        system, R2dbcReadJournal.Identifier(), entityType, minSlice, maxSlice, readInitialOffset);
+        system, query, entityType, minSlice, maxSlice, readInitialOffset);
   }
+  // #initialQueryOffset
 }
