@@ -17,6 +17,7 @@ import java.time.Instant
 import java.util.Optional
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.function.Function
 import java.util.function.Supplier
 
 import scala.concurrent.ExecutionContext
@@ -34,8 +35,10 @@ import pekko.persistence.query.NoOffset
 import pekko.persistence.query.Offset
 import pekko.persistence.query.PersistenceQuery
 import pekko.persistence.query.javadsl.EventsByTagQuery
+import pekko.persistence.query.javadsl.ReadJournal
 import pekko.persistence.query.typed.javadsl.EventTimestampQuery
 import pekko.persistence.query.typed.javadsl.EventsBySliceQuery
+import pekko.persistence.query.typed.javadsl.EventsBySliceStartingFromSnapshotsQuery
 import pekko.persistence.query.typed.javadsl.LoadEventQuery
 import pekko.projection.BySlicesSourceProvider
 import pekko.projection.eventsourced.EventEnvelope
@@ -46,6 +49,67 @@ import pekko.stream.javadsl.Source
 
 @ApiMayChange
 object EventSourcedProvider {
+
+  /**
+   * Use a snapshot-aware journal query to turn snapshots into events for this projection.
+   * The query receives the stored offset, or NoOffset for a new projection.
+   */
+  def eventsBySlicesStartingFromSnapshots[Snapshot, Event](
+      system: ActorSystem[?],
+      readJournalPluginId: String,
+      entityType: String,
+      minSlice: Int,
+      maxSlice: Int,
+      transformSnapshot: Function[Snapshot, Event])
+      : SourceProvider[Offset, pekko.persistence.query.typed.EventEnvelope[Event]] = {
+    val query =
+      PersistenceQuery(system).getReadJournalFor(classOf[EventsBySliceStartingFromSnapshotsQuery], readJournalPluginId)
+    eventsBySlicesStartingFromSnapshots(system, query, entityType, minSlice, maxSlice, transformSnapshot)
+  }
+
+  def eventsBySlicesStartingFromSnapshots[Snapshot, Event](
+      system: ActorSystem[?],
+      readJournalPluginId: String,
+      readJournalConfig: Config,
+      entityType: String,
+      minSlice: Int,
+      maxSlice: Int,
+      transformSnapshot: Function[Snapshot, Event])
+      : SourceProvider[Offset, pekko.persistence.query.typed.EventEnvelope[Event]] = {
+    val query = PersistenceQuery(system).getReadJournalFor(classOf[EventsBySliceStartingFromSnapshotsQuery],
+      readJournalPluginId, readJournalConfig)
+    eventsBySlicesStartingFromSnapshots(system, query, entityType, minSlice, maxSlice, transformSnapshot)
+  }
+
+  def eventsBySlicesStartingFromSnapshots[Snapshot, Event](
+      system: ActorSystem[?],
+      query: EventsBySliceStartingFromSnapshotsQuery,
+      entityType: String,
+      minSlice: Int,
+      maxSlice: Int,
+      transformSnapshot: Function[Snapshot, Event])
+      : SourceProvider[Offset, pekko.persistence.query.typed.EventEnvelope[Event]] = {
+    class SnapshotProvider(override val minSlice: Int, override val maxSlice: Int)
+        extends SourceProvider[Offset, pekko.persistence.query.typed.EventEnvelope[Event]]
+        with BySlicesSourceProvider with SliceEnvelopeSupport[Event] {
+      override protected def readJournal: ReadJournal = query
+
+      override def source(offset: Supplier[CompletionStage[Optional[Offset]]])
+          : CompletionStage[Source[pekko.persistence.query.typed.EventEnvelope[Event], NotUsed]] =
+        offset.get().asScala.map(start =>
+          query.eventsBySlicesStartingFromSnapshots(
+            entityType, minSlice, maxSlice, start.orElse(NoOffset), transformSnapshot))(system.executionContext).asJava
+    }
+
+    query match {
+      case replay: CanTriggerReplay =>
+        new SnapshotProvider(minSlice, maxSlice) with CanTriggerReplay {
+          override private[pekko] def triggerReplay(persistenceId: String, fromSeqNr: Long): Unit =
+            replay.triggerReplay(persistenceId, fromSeqNr)
+        }
+      case _ => new SnapshotProvider(minSlice, maxSlice)
+    }
+  }
 
   def eventsByTag[Event](
       system: ActorSystem[?],
@@ -186,8 +250,9 @@ object EventSourcedProvider {
       system: ActorSystem[?])
       extends SourceProvider[Offset, pekko.persistence.query.typed.EventEnvelope[Event]]
       with BySlicesSourceProvider
-      with EventTimestampQuery
-      with LoadEventQuery {
+      with SliceEnvelopeSupport[Event] {
+    override protected def readJournal: ReadJournal = eventsBySlicesQuery
+
     implicit val executionContext: ExecutionContext = system.executionContext
 
     override def source(offsetAsync: Supplier[CompletionStage[Optional[Offset]]])
@@ -200,34 +265,40 @@ object EventSourcedProvider {
       source.asJava
     }
 
-    override def extractOffset(envelope: pekko.persistence.query.typed.EventEnvelope[Event]): Offset = envelope.offset
+  }
 
-    override def extractCreationTime(envelope: pekko.persistence.query.typed.EventEnvelope[Event]): Long =
+  // The snapshot and regular query SPIs are independent. Inspect the original journal for optional lookups.
+  private trait SliceEnvelopeSupport[Event] extends EventTimestampQuery with LoadEventQuery {
+    protected def readJournal: ReadJournal
+
+    def extractOffset(envelope: pekko.persistence.query.typed.EventEnvelope[Event]): Offset = envelope.offset
+
+    def extractCreationTime(envelope: pekko.persistence.query.typed.EventEnvelope[Event]): Long =
       envelope.timestamp
 
     override def timestampOf(persistenceId: String, sequenceNr: Long): CompletionStage[Optional[Instant]] =
-      eventsBySlicesQuery match {
+      readJournal match {
         case timestampQuery: EventTimestampQuery =>
           timestampQuery.timestampOf(persistenceId, sequenceNr)
         case _ =>
           val failed = new CompletableFuture[Optional[Instant]]
           failed.completeExceptionally(
             new IllegalStateException(
-              s"[${eventsBySlicesQuery.getClass.getName}] must implement [${classOf[EventTimestampQuery].getName}]"))
+              s"[${readJournal.getClass.getName}] must implement [${classOf[EventTimestampQuery].getName}]"))
           failed.toCompletableFuture
       }
 
     override def loadEnvelope[Evt](
         persistenceId: String,
         sequenceNr: Long): CompletionStage[pekko.persistence.query.typed.EventEnvelope[Evt]] =
-      eventsBySlicesQuery match {
+      readJournal match {
         case loadEventQuery: LoadEventQuery =>
           loadEventQuery.loadEnvelope(persistenceId, sequenceNr)
         case _ =>
           val failed = new CompletableFuture[pekko.persistence.query.typed.EventEnvelope[Evt]]
           failed.completeExceptionally(
             new IllegalStateException(
-              s"[${eventsBySlicesQuery.getClass.getName}] must implement [${classOf[LoadEventQuery].getName}]"))
+              s"[${readJournal.getClass.getName}] must implement [${classOf[LoadEventQuery].getName}]"))
           failed.toCompletableFuture
       }
   }

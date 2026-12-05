@@ -17,7 +17,12 @@
 
 package org.apache.pekko.projection.eventsourced.scaldsl
 
+import java.time.Instant
+import java.util.Optional
+import java.util.concurrent.CompletableFuture
+
 import scala.concurrent.Future
+import scala.jdk.FutureConverters._
 import com.typesafe.config.ConfigFactory
 import org.apache.pekko
 import pekko.Done
@@ -29,16 +34,23 @@ import pekko.persistence.Persistence
 import pekko.persistence.query.NoOffset
 import pekko.persistence.query.Offset
 import pekko.persistence.query.PersistenceQuery
+import pekko.persistence.query.Sequence
+import pekko.persistence.query.typed.{ EventEnvelope => TypedEnvelope }
+import pekko.persistence.query.typed.{ javadsl => JQueries }
 import pekko.persistence.query.scaladsl.EventsByTagQuery
 import pekko.persistence.query.typed.scaladsl.EventTimestampQuery
 import pekko.persistence.query.typed.scaladsl.EventsBySliceQuery
+import pekko.persistence.query.typed.scaladsl.EventsBySliceStartingFromSnapshotsQuery
 import pekko.persistence.query.typed.scaladsl.LoadEventQuery
 import pekko.persistence.testkit.PersistenceTestKitPlugin
 import pekko.persistence.testkit.query.scaladsl.PersistenceTestKitReadJournal
 import pekko.persistence.typed.PersistenceId
 import pekko.persistence.typed.scaladsl.Effect
 import pekko.persistence.typed.scaladsl.EventSourcedBehavior
+import pekko.projection.BySlicesSourceProvider
+import pekko.projection.eventsourced.javadsl.{ EventSourcedProvider => JProvider }
 import pekko.projection.eventsourced.scaladsl.EventSourcedProvider
+import pekko.projection.internal.CanTriggerReplay
 import pekko.stream.scaladsl.Source
 import pekko.stream.testkit.scaladsl.TestSink
 import org.scalatest.Inspectors.forEvery
@@ -171,6 +183,82 @@ class EventSourcedProviderSpec
   }
 
   "Should " - {
+    "provide snapshot-backed slices" - {
+      "forward the stored checkpoint, snapshot transformation and optional replay" in {
+        val calls = createTestProbe[(String, Int, Int, Offset)]()
+        val replays = createTestProbe[(String, Long)]()
+        val loaded = TypedEnvelope(Sequence(105L), "Cart|1", 6L, "event-6", 1300L, "Cart", 11)
+        val query = new EventsBySliceStartingFromSnapshotsQuery with EventTimestampQuery with LoadEventQuery
+          with CanTriggerReplay {
+          override def eventsBySlicesStartingFromSnapshots[S, E](
+              entityType: String, minSlice: Int, maxSlice: Int, offset: Offset, transformSnapshot: S => E) = {
+            calls.ref ! ((entityType, minSlice, maxSlice, offset))
+            Source.single(TypedEnvelope(Sequence(100L), "Cart|1", 5L, transformSnapshot(17.asInstanceOf[S]),
+              1234L, entityType, 11, filtered = false, source = "snapshot"))
+          }
+          override def sliceForPersistenceId(persistenceId: String): Int = fail("unexpected slice lookup")
+          override def sliceRanges(numberOfRanges: Int): Seq[Range] = fail("unexpected range lookup")
+          override def timestampOf(persistenceId: String, sequenceNr: Long): Future[Option[Instant]] =
+            Future.successful(
+              if ((persistenceId, sequenceNr) == ("Cart|1", 6L)) Some(Instant.ofEpochMilli(1300L)) else None)
+          override def loadEnvelope[E](persistenceId: String, sequenceNr: Long): Future[TypedEnvelope[E]] =
+            if ((persistenceId, sequenceNr) == ("Cart|1", 6L)) Future.successful(loaded.asInstanceOf[TypedEnvelope[E]])
+            else Future.failed(new NoSuchElementException(persistenceId))
+          override private[pekko] def triggerReplay(persistenceId: String, fromSeqNr: Long): Unit =
+            replays.ref ! ((persistenceId, fromSeqNr))
+        }
+        val provider = EventSourcedProvider.eventsBySlicesStartingFromSnapshots[Int, String](
+          system, query, "Cart", 10, 12)(amount => s"balance=$amount")
+
+        val slices = provider.asInstanceOf[BySlicesSourceProvider]
+        (slices.minSlice, slices.maxSlice) shouldBe (10, 12)
+        provider.asInstanceOf[CanTriggerReplay].triggerReplay("Cart|1", 6L)
+        replays.expectMessage(("Cart|1", 6L))
+
+        provider.asInstanceOf[EventTimestampQuery].timestampOf("Cart|1", 6L).futureValue shouldBe
+        Some(Instant.ofEpochMilli(1300L))
+        (provider.asInstanceOf[LoadEventQuery].loadEnvelope[String]("Cart|1", 6L).futureValue eq loaded) shouldBe true
+
+        val failure = new IllegalStateException("offset unavailable")
+        (provider.source(() => Future.failed(failure)).failed.futureValue eq failure) shouldBe true
+        val envelope = provider.source(() => Future.successful(Some(Sequence(90L)))).futureValue
+          .runWith(pekko.stream.scaladsl.Sink.head).futureValue
+        calls.expectMessage(("Cart", 10, 12, Sequence(90L)))
+        envelope.event shouldBe "balance=17"
+        envelope.persistenceId shouldBe "Cart|1"
+        envelope.sequenceNr shouldBe 5L
+        envelope.source shouldBe "snapshot"
+        provider.extractOffset(envelope) shouldBe Sequence(100L)
+        provider.extractCreationTime(envelope) shouldBe 1234L
+      }
+
+      "use NoOffset for a new Java projection without advertising unsupported replay" in {
+        val calls = createTestProbe[(String, Int, Int, Offset)]()
+        val query = new JQueries.EventsBySliceStartingFromSnapshotsQuery {
+          override def eventsBySlicesStartingFromSnapshots[S, E](
+              entityType: String, minSlice: Int, maxSlice: Int, offset: Offset,
+              transformSnapshot: java.util.function.Function[S, E]) = {
+            calls.ref ! ((entityType, minSlice, maxSlice, offset))
+            Source.single(TypedEnvelope(Sequence(50L), "Cart|2", 3L, transformSnapshot.apply("stored".asInstanceOf[S]),
+              9876L, entityType, 1)).asJava
+          }
+          override def sliceForPersistenceId(persistenceId: String): Int = fail("unexpected slice lookup")
+          override def sliceRanges(numberOfRanges: Int): java.util.List[pekko.japi.Pair[Integer, Integer]] =
+            fail("unexpected range lookup")
+        }
+        val provider = JProvider.eventsBySlicesStartingFromSnapshots[String, String](
+          system, query, "Cart", 1, 2, (value: String) => s"loaded:$value")
+
+        provider.isInstanceOf[CanTriggerReplay] shouldBe false
+        val envelope = provider.source(() => CompletableFuture.completedFuture(Optional.empty[Offset]()))
+          .asScala.futureValue.asScala.runWith(pekko.stream.scaladsl.Sink.head).futureValue
+        calls.expectMessage(("Cart", 1, 2, NoOffset))
+        envelope.event shouldBe "loaded:stored"
+        provider.extractOffset(envelope) shouldBe Sequence(50L)
+        provider.extractCreationTime(envelope) shouldBe 9876L
+      }
+    }
+
     "provide different events" - {
       "by tags" - {
         "for different tags" in {
