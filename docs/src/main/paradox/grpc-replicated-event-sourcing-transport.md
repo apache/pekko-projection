@@ -47,6 +47,11 @@ Pekko Replicated Event Sourcing over gRPC consists of the following three parts:
   gRPC in @extref:[Apache Pekko Sharded Daemon Process](pekko:typed/cluster-sharded-daemon-process.html).
 
 
+Within each projection stream, `parallel-updates` bounds how many updates can be in flight.
+Updates for the same persistence ID are sent one at a time. An update waiting for an earlier one
+from the same entity does not prevent work for another entity within that window. The projection
+receives acknowledgements in input order, so a faster entity cannot move its offset past an unfinished update.
+
 ## Dependencies
 
 The functionality is provided through the `pekko-projection-grpc` module.
