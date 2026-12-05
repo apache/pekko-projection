@@ -69,4 +69,15 @@ public class ProducerCompileTest {
     CompletionStage<ServerBinding> bound =
         Http.get(system).newServerAt("127.0.0.1", 8080).bind(service);
   }
+
+  public static EventProducerSource snapshotSource(ActorSystem<?> system) {
+    return new EventProducerSource(
+            "ShoppingCart",
+            "cart-restored",
+            Transformation.identity(),
+            EventProducerSettings.apply(system),
+            envelope -> true)
+        .withStartingFromSnapshots((Integer count) -> "cart restored: " + count)
+        .withProducerFilter((EventEnvelope<String> envelope) -> !envelope.event().isEmpty());
+  }
 }
