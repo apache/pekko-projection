@@ -21,6 +21,7 @@ import scala.annotation.tailrec
 import scala.concurrent.Await
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
+import scala.concurrent.Promise
 import scala.concurrent.duration.Duration
 import scala.concurrent.duration._
 import scala.jdk.FutureConverters._
@@ -68,16 +69,22 @@ object CassandraProjectionSpec {
   def sourceProvider(
       id: String,
       complete: Boolean = true,
-      verifyOffsetFn: Long => OffsetVerification = _ => VerificationSuccess): SourceProvider[Long, Envelope] = {
-    val envelopes: Source[Envelope, NotUsed] =
-      Source(
-        List(
-          Envelope(id, 1L, "abc"),
-          Envelope(id, 2L, "def"),
-          Envelope(id, 3L, "ghi"),
-          Envelope(id, 4L, "jkl"),
-          Envelope(id, 5L, "mno"),
-          Envelope(id, 6L, "pqr")))
+      verifyOffsetFn: Long => OffsetVerification = _ => VerificationSuccess,
+      releaseFourth: Option[Future[Done]] = None): SourceProvider[Long, Envelope] = {
+    val events = List(
+      Envelope(id, 1L, "abc"),
+      Envelope(id, 2L, "def"),
+      Envelope(id, 3L, "ghi"),
+      Envelope(id, 4L, "jkl"),
+      Envelope(id, 5L, "mno"),
+      Envelope(id, 6L, "pqr"))
+    val envelopes = releaseFourth match {
+      case Some(gate) =>
+        // Restart tests let the real offset write finish before the failing envelope is delivered.
+        val (beforeFailure, rest) = events.span(_.offset < 4L)
+        Source(beforeFailure).concat(Source.future(gate).mapConcat(_ => rest))
+      case None => Source(events)
+    }
 
     val sp = TestSourceProvider[Long, Envelope](envelopes, _.offset)
       .withOffsetVerification(verifyOffsetFn)
@@ -252,9 +259,11 @@ class CassandraProjectionSpec
       val entityId = UUID.randomUUID().toString
       val projectionId = genRandomProjectionId()
 
+      val releaseFourth = Promise[Done]()
       val failingProjection =
         CassandraProjection
-          .atLeastOnce[Long, Envelope](projectionId, sourceProvider(entityId), () => concatHandlerFail4())
+          .atLeastOnce[Long, Envelope](projectionId,
+            sourceProvider(entityId, releaseFourth = Some(releaseFourth.future)), () => concatHandlerFail4())
           .withSaveOffset(1, Duration.Zero)
 
       withClue("check - offset is empty") {
@@ -265,6 +274,8 @@ class CassandraProjectionSpec
       withClue("check: projection failed with stream failure") {
         projectionTestKit.runWithTestSink(failingProjection) { sinkProbe =>
           sinkProbe.request(1000)
+          try offsetShouldBe(projectionId, 3L)
+          finally releaseFourth.trySuccess(Done)
           eventuallyExpectError(sinkProbe).getMessage should startWith(concatHandlerFail4Msg)
         }
       }
@@ -296,9 +307,11 @@ class CassandraProjectionSpec
       val entityId = UUID.randomUUID().toString
       val projectionId = genRandomProjectionId()
 
+      val releaseFourth = Promise[Done]()
       val failingProjection =
         CassandraProjection
-          .atLeastOnce[Long, Envelope](projectionId, sourceProvider(entityId), () => concatHandlerFail4())
+          .atLeastOnce[Long, Envelope](projectionId,
+            sourceProvider(entityId, releaseFourth = Some(releaseFourth.future)), () => concatHandlerFail4())
           .withSaveOffset(2, 1.minute)
 
       withClue("check - offset is empty") {
@@ -309,6 +322,8 @@ class CassandraProjectionSpec
       withClue("check: projection failed with stream failure") {
         projectionTestKit.runWithTestSink(failingProjection) { sinkProbe =>
           sinkProbe.request(1000)
+          try offsetShouldBe(projectionId, 2L)
+          finally releaseFourth.trySuccess(Done)
           eventuallyExpectError(sinkProbe).getMessage should startWith(concatHandlerFail4Msg)
         }
       }
