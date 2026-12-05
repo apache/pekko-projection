@@ -109,6 +109,27 @@ The `ProjectionBehavior` is an Actor `Behavior` that knows how to manage the Pro
 
 For graceful stop it is recommended to use @scala[`ProjectionBehavior.Stop`]@java[`ProjectionBehavior.stop()`] message.
 
+### Sharing a live events-by-slices query
+
+Suppose a sales Projection and an inventory Projection both read `Order` events for slices 0–255.
+If they run in the same actor system, they can share one live journal query instead of polling separately.
+Give each Projection its own `ProjectionId`. Sharing is local to an actor system and requires the same
+firehose plugin ID, entity type and exact slice range. Overlapping ranges alone are not enough.
+
+The underlying read journal must support events by slices with `TimestampOffset`. For example, to opt in
+with the R2DBC read journal, set its plugin ID as the firehose delegate in `application.conf`:
+
+```hocon
+pekko.persistence.query.events-by-slice-firehose.delegate-query-plugin-id = "pekko.persistence.r2dbc.query"
+```
+
+In both Projections, pass `"pekko.persistence.query.events-by-slice-firehose"` as the read journal plugin ID to
+@ref:[`EventSourcedProvider.eventsBySlices`](eventsourced.md#sourceprovider-for-eventsbyslices).
+Each Projection still catches up from its own stored offset before it can switch to the shared live stream.
+This configuration is for Projections that query a local journal directly. It does not replace the journal used by a
+gRPC event producer, which must also support replaying events by persistence ID.
+For clustered deployments, see @extref:[colocating Sharded Daemon Processes](pekko:typed/cluster-sharded-daemon-process.html#colocate-processes).
+
 ## Running with local Actor
 
 You can spawn the `ProjectionBehavior` as any other `Behavior`. This can be useful for testing or when running
