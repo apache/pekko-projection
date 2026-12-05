@@ -68,7 +68,7 @@ trait TestProjection[Offset, Envelope] extends Projection[Envelope] {
   def withStatusObserver(observer: StatusObserver[Envelope]): TestProjection[Offset, Envelope]
 
   /**
-   * The initial offset of the offset store.
+   * The initial offset of the offset store. It is saved once, before the projection starts.
    */
   def withStartOffset(offset: Offset): TestProjection[Offset, Envelope]
 
