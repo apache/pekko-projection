@@ -25,6 +25,7 @@ import pekko.grpc.scaladsl.Metadata
 import pekko.grpc.scaladsl.MetadataBuilder
 import pekko.http.scaladsl.Http
 import pekko.persistence.Persistence
+import pekko.persistence.query.NoOffset
 import pekko.persistence.query.Offset
 import pekko.persistence.query.TimestampOffset
 import pekko.persistence.query.scaladsl.ReadJournal
@@ -32,6 +33,9 @@ import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.query.typed.scaladsl.CurrentEventsByPersistenceIdTypedQuery
 import pekko.persistence.query.typed.scaladsl.EventsBySliceQuery
 import pekko.persistence.typed.PersistenceId
+import pekko.projection.grpc.consumer.ConsumerFilter
+import pekko.projection.grpc.consumer.GrpcQuerySettings
+import pekko.projection.grpc.consumer.scaladsl.GrpcReadJournal
 import pekko.projection.grpc.internal.proto.EventProducerServiceClient
 import pekko.projection.grpc.internal.proto.EventProducerServicePowerApiHandler
 import pekko.projection.grpc.internal.proto.EventTimestampRequest
@@ -185,7 +189,7 @@ class EventProducerServiceSpec
       tags)
   }
 
-  private def streamFromProducer(source: EventProducerSource, envelopes: Seq[EventEnvelope[String]]): Seq[StreamOut] = {
+  private def withProducer[A](source: EventProducerSource)(run: (Int, TestEventsBySliceQuery) => A): A = {
     val readJournal = new TestEventsBySliceQuery
     val service = new EventProducerServiceImpl(
       system,
@@ -198,21 +202,22 @@ class EventProducerServiceSpec
       .adaptSettings(_.withEnableHttp2(true))
       .bind(EventProducerServicePowerApiHandler(service))
       .futureValue
-    val client =
-      EventProducerServiceClient(GrpcClientSettings.connectToServiceAt("127.0.0.1", binding.localAddress.getPort)
-        .withTls(false))
-    try {
-      val init = StreamIn(StreamIn.Message.Init(InitReq(source.streamId, 0, 1023, offset = None)))
-      val result = client.eventsBySlices(Source.single(init).concat(Source.maybe)).runWith(Sink.seq)
-      val journalPublisher = readJournal.testPublisher(source.entityType).futureValue
-      envelopes.foreach(journalPublisher.sendNext)
-      journalPublisher.sendComplete()
-      result.futureValue
-    } finally {
-      try client.close().futureValue
-      finally binding.unbind().futureValue
-    }
+    try run(binding.localAddress.getPort, readJournal)
+    finally binding.unbind().futureValue
   }
+
+  private def streamFromProducer(source: EventProducerSource, envelopes: Seq[EventEnvelope[String]]): Seq[StreamOut] =
+    withProducer(source) { (port, readJournal) =>
+      val client = EventProducerServiceClient(GrpcClientSettings.connectToServiceAt("127.0.0.1", port).withTls(false))
+      try {
+        val init = StreamIn(StreamIn.Message.Init(InitReq(source.streamId, 0, 1023, offset = None)))
+        val result = client.eventsBySlices(Source.single(init).concat(Source.maybe)).runWith(Sink.seq)
+        val journalPublisher = readJournal.testPublisher(source.entityType).futureValue
+        envelopes.foreach(journalPublisher.sendNext)
+        journalPublisher.sendComplete()
+        result.futureValue
+      } finally client.close().futureValue
+    }
 
   "EventProducerService" must {
     "match single topic levels on the Scala producer before transforming emitted events" in {
@@ -254,6 +259,43 @@ class EventProducerServiceSpec
 
       streamFromProducer(source, envelopes).map(_.getEvent.persistenceId) shouldBe
       Seq(envelopes(0).persistenceId, envelopes(1).persistenceId, envelopes(2).persistenceId)
+    }
+
+    "use topic includes from a gRPC consumer without overriding the producer filter" in {
+      val source =
+        EventProducerSource(entityType1, streamId1, Transformation.identity, settings.withTopicTagPrefix("area:"))
+          .withProducerFilter[String](env => !env.tags.contains("blocked-at-producer"))
+      val criteria = Seq(
+        ConsumerFilter.ExcludeTags(Set("excluded")),
+        ConsumerFilter.IncludeTopics(Set("site/east/#")))
+      val registry = ConsumerFilter(system).ref
+      val readFilter = createTestProbe[ConsumerFilter.CurrentFilter]()
+      registry ! ConsumerFilter.UpdateFilter(streamId1, criteria)
+      registry ! ConsumerFilter.GetFilter(streamId1, readFilter.ref)
+      readFilter.expectMessage(ConsumerFilter.CurrentFilter(streamId1, criteria))
+
+      val tags = Seq(
+        Set("excluded", "area:site/west"),
+        Set("excluded", "area:site/east"),
+        Set("excluded", "area:site/east/temp", "blocked-at-producer"),
+        Set("area:site/west"),
+        Set("excluded", "t:site/east"))
+      val envelopes = tags.map(tag => createEnvelope(streamId1, nextPid(entityType1), 1L, "event", tag))
+
+      withProducer(source) { (port, readJournal) =>
+        val consumer = GrpcReadJournal(
+          GrpcQuerySettings(streamId1),
+          GrpcClientSettings.connectToServiceAt("127.0.0.1", port).withTls(false),
+          protobufDescriptors = Nil)
+        try {
+          val result = consumer.eventsBySlices[String](streamId1, 0, 1023, NoOffset).runWith(Sink.seq)
+          val journalPublisher = readJournal.testPublisher(source.entityType).futureValue
+          envelopes.foreach(journalPublisher.sendNext)
+          journalPublisher.sendComplete()
+
+          result.futureValue.map(_.persistenceId) shouldBe Seq(envelopes(1).persistenceId, envelopes(3).persistenceId)
+        } finally consumer.close().futureValue
+      }
     }
 
     "match exact topics and allow a single multi-level wildcard to replace a producer filter" in {
