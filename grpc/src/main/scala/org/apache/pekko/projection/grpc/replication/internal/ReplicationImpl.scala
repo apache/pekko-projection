@@ -175,7 +175,7 @@ private[pekko] object ReplicationImpl {
         val replicationFlow
             : FlowWithContext[EventEnvelope[AnyRef], ProjectionContext, Done, ProjectionContext, NotUsed] =
           FlowWithContext[EventEnvelope[AnyRef], ProjectionContext]
-            .via(new ParallelUpdatesFlow[AnyRef](settings.parallelUpdates)({
+            .via(ParallelUpdatesFlow[AnyRef](settings.parallelUpdates) {
               envelope =>
                 if (!envelope.filtered) {
                   envelope.eventMetadata match {
@@ -233,8 +233,7 @@ private[pekko] object ReplicationImpl {
                       envelope.sequenceNr)
                   Future.successful(Done)
                 }
-            }))
-            .map(_ => Done)
+            })
 
         val sourceProvider = EventSourcedProvider.eventsBySlices[AnyRef](
           system,
