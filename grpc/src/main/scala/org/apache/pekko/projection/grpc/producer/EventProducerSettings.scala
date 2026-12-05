@@ -20,6 +20,8 @@ import com.typesafe.config.Config
 
 @ApiMayChange
 object EventProducerSettings {
+  private val DefaultTopicTagPrefix = "t:"
+
   def apply(system: ActorSystem[?]): EventProducerSettings =
     apply(system.settings.config.getConfig("pekko.projection.grpc.producer"))
 
@@ -28,7 +30,10 @@ object EventProducerSettings {
     new EventProducerSettings(
       queryPluginId = config.getString("query-plugin-id"),
       transformationParallelism = config.getInt("transformation-parallelism"),
-      replayParallelism = config.getInt("filter.replay-parallelism"))
+      replayParallelism = config.getInt("filter.replay-parallelism"),
+      topicTagPrefix =
+        if (config.hasPath("filter.topic-tag-prefix")) config.getString("filter.topic-tag-prefix")
+        else DefaultTopicTagPrefix)
   }
 }
 
@@ -36,8 +41,20 @@ object EventProducerSettings {
 final class EventProducerSettings private (
     val queryPluginId: String,
     val transformationParallelism: Int,
-    val replayParallelism: Int) {
+    val replayParallelism: Int,
+    val topicTagPrefix: String) {
+
+  // Keep the constructor descriptor available to existing Java binaries.
+  private[producer] def this(queryPluginId: String, transformationParallelism: Int, replayParallelism: Int) =
+    this(queryPluginId, transformationParallelism, replayParallelism, EventProducerSettings.DefaultTopicTagPrefix)
+
   require(transformationParallelism >= 1, "Configuration property [transformation-parallelism] must be >= 1.")
   require(replayParallelism >= 1, "Configuration property [replay-parallelism] must be >= 1.")
+  require(topicTagPrefix != null && topicTagPrefix.nonEmpty,
+    "Configuration property [topic-tag-prefix] must not be empty.")
+
+  /** The prefix identifying event tags as topics, by default `t:`. */
+  def withTopicTagPrefix(prefix: String): EventProducerSettings =
+    new EventProducerSettings(queryPluginId, transformationParallelism, replayParallelism, prefix)
 
 }
