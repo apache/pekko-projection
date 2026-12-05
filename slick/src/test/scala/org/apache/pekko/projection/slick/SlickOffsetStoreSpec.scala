@@ -83,7 +83,22 @@ object SlickOffsetStoreSpec {
     override def stopContainer(): Unit = ()
   }
 }
-class H2SlickOffsetStoreSpec extends SlickOffsetStoreSpec(SlickOffsetStoreSpec.H2SpecConfig)
+class H2SlickOffsetStoreSpec extends SlickOffsetStoreSpec(SlickOffsetStoreSpec.H2SpecConfig) {
+  "SlickProjection" must {
+    "report an unsupported Slick JDBC profile before opening a database" in {
+      val config = ConfigFactory.parseString("""
+        pekko.projection.slick.profile = "slick.jdbc.SQLiteProfile$"
+        """)
+      val databaseConfig = DatabaseConfig.forConfig[JdbcProfile](SlickSettings.configPath, config)
+
+      val error = intercept[IllegalArgumentException] {
+        SlickProjection.createTablesIfNotExists(databaseConfig)
+      }
+      error.getMessage should include("slick.jdbc.SQLiteProfile")
+      error.getMessage should include("pekko.projection.slick.profile")
+    }
+  }
+}
 
 abstract class SlickOffsetStoreSpec(specConfig: SlickSpecConfig)
     extends ScalaTestWithActorTestKit(specConfig.config)
