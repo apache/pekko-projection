@@ -13,6 +13,8 @@
 
 package org.apache.pekko.projection.grpc.internal
 
+import java.util.Base64
+
 import org.apache.pekko
 import pekko.actor.Address
 import pekko.actor.ExtendedActorSystem
@@ -58,6 +60,30 @@ class ConsumerSerializerSpec extends ScalaTestWithActorTestKit with AnyWordSpecL
     Vector(ConsumerFilter.RemoveIncludeEntityIds(Set("b")))
 
   "ConsumerSerializer" must {
+
+    "read a consumer filter written before topic criteria were introduced" in {
+      // Serialized by the previous ConsumerSerializer with IncludeTags(Set("legacy-tag")).
+      val legacy = Base64.getDecoder.decode(
+        "H4sIAAAAAAAA/+Ni4mIQ8uCS4ZLiEuPi4mLNy09JNRRYbinKyMDAIAvEDAKMQnhlpbhyUtMTkyt1SxLTpYCmKQGxFhAbsXABSQBCBHu+YAAAAA==")
+      val restored = serializer.fromBinary(legacy, "A").asInstanceOf[DdataConsumerFilterStore.State]
+      restored.toFilterCriteria shouldBe Seq(ConsumerFilter.IncludeTags(Set("legacy-tag")))
+      restored.includeTopics.isEmpty shouldBe true
+    }
+
+    "preserve topic criteria while pruning the node that added them" in {
+      val topics = Seq(ConsumerFilter.IncludeTopics(Set("park/#")))
+      val initial = DdataConsumerFilterStore.State.empty.updated(topics)(node1)
+      initial.modifiedByNodes shouldBe Set(node1.uniqueAddress)
+      initial.needPruningFrom(node1.uniqueAddress) shouldBe true
+      verifySerialization(initial)
+
+      val pruned = initial.prune(node1.uniqueAddress, node2.uniqueAddress).pruningCleanup(node1.uniqueAddress)
+      pruned.needPruningFrom(node1.uniqueAddress) shouldBe false
+      pruned.toFilterCriteria shouldBe topics
+      val removed = pruned.updated(Seq(ConsumerFilter.RemoveIncludeTopics(Set("park/#"))))(node2)
+      removed.toFilterCriteria shouldBe Nil
+      verifySerialization(removed)
+    }
 
     Seq(
       "empty ConsumerFilterStore.State" -> DdataConsumerFilterStore.State.empty,
