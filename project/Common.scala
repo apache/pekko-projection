@@ -48,6 +48,12 @@ object Common extends AutoPlugin {
     crossScalaVersions := Dependencies.PublishedScalaVersions,
     scalaVersion := Dependencies.Scala213,
     javacOptions ++= List("-Xlint:unchecked", "-Xlint:deprecation"),
+    // Keep the Java 17 API baseline when the build runs on a newer JDK.
+    Compile / javacOptions ++= Seq("--release", "17"),
+    // Scala 3 already targets Java 17 via PekkoDisciplinePlugin.
+    Compile / scalacOptions ++= {
+      if (scalaBinaryVersion.value == "2.13") Seq("-release", "17") else Nil
+    },
     Compile / doc / scalacOptions := scalacOptions.value ++ Seq(
       "-doc-title",
       "Apache Pekko Projection",
