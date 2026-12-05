@@ -22,38 +22,32 @@ import org.apache.pekko.actor.typed.javadsl.Behaviors;
 import org.apache.pekko.japi.Pair;
 import org.apache.pekko.persistence.query.DurableStateChange;
 import org.apache.pekko.persistence.query.Offset;
-import org.apache.pekko.projection.eventsourced.javadsl.EventSourcedProvider;
 import org.apache.pekko.projection.javadsl.SourceProvider;
 import org.apache.pekko.projection.state.javadsl.DurableStateSourceProvider;
 
 // #changesBySlicesSourceProvider
 
 public interface DurableStateStoreBySlicesDocExample {
-  public static class R2dbcDurableStateStore {
-    public static String Identifier() {
-      return "pekko.persistence.r2dbc.query";
-    }
-  }
-
   public static void illustrateSourceProvider() {
 
     ActorSystem<Void> system = ActorSystem.create(Behaviors.empty(), "Example");
 
     // #changesBySlicesSourceProvider
-    // Slit the slices into 4 ranges
+    String storePluginId = "pekko.persistence.r2dbc.state";
+
+    // Split the slices into 4 ranges
     int numberOfSliceRanges = 4;
     List<Pair<Integer, Integer>> sliceRanges =
-        EventSourcedProvider.sliceRanges(
-            system, R2dbcDurableStateStore.Identifier(), numberOfSliceRanges);
+        DurableStateSourceProvider.sliceRanges(system, storePluginId, numberOfSliceRanges);
 
     // Example of using the first slice range
     int minSlice = sliceRanges.get(0).first();
     int maxSlice = sliceRanges.get(0).second();
-    String entityType = "MyEntity";
+    String entityType = "Account";
 
     SourceProvider<Offset, DurableStateChange<AccountEntity.Account>> sourceProvider =
         DurableStateSourceProvider.changesBySlices(
-            system, R2dbcDurableStateStore.Identifier(), entityType, minSlice, maxSlice);
+            system, storePluginId, entityType, minSlice, maxSlice);
     // #changesBySlicesSourceProvider
   }
 }
