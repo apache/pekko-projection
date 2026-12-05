@@ -174,7 +174,12 @@ The exclude criteria can be a combination of:
 * `ExcludeRegexEntityIds` - exclude events for entities with entity ids matching the given regular expressions
 * `ExcludeEntityIds` - exclude events for entities with the given entity ids
 
-To exclude all events you can use `ExcludeRegexEntityIds` with `.*`.
+To deliver payloads only for live events that match an include criterion, add @scala[`ConsumerFilter.excludeAll`]@java[`ConsumerFilter.excludeAll()`]
+alongside that criterion. For example, combine it with `IncludeTags` to select events with particular tags.
+This does not change how [event replay](#event-replay) works.
+To undo a previously added `excludeAll`, include @scala[`ConsumerFilter.removeExcludeAll`]@java[`ConsumerFilter.removeExcludeAll()`]
+in an `UpdateFilter`. If you previously installed `ExcludeRegexEntityIds` with `.*` yourself, remove that exact pattern
+with `RemoveExcludeRegexEntityIds` instead.
 
 The include criteria can be a combination of:
 
