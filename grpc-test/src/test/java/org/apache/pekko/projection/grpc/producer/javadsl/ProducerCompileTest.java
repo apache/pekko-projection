@@ -52,8 +52,12 @@ public class ProducerCompileTest {
             .registerAsyncEnvelopeOrElseMapper(
                 envelope -> CompletableFuture.completedFuture(Optional.empty()));
 
+    java.util.function.Function<EventEnvelope<?>, Optional<Integer>> idLength =
+        envelope -> Optional.of(envelope.persistenceId().length());
     Transformation synchronousEnvelope =
-        transformation.registerEnvelopeMapper(String.class, EventEnvelope::getOptionalEvent);
+        transformation
+            .registerEnvelopeMapper(String.class, EventEnvelope::getOptionalEvent)
+            .<Long, Number>registerEnvelopeMapper(Long.class, idLength);
 
     EventProducerSource source =
         new EventProducerSource(

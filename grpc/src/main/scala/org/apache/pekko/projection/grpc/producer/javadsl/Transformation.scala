@@ -79,12 +79,17 @@ final class Transformation private[pekko] (private[pekko] val delegate: scaladsl
   /**
    * Register a synchronous mapper that can read the event envelope, including its metadata.
    * Return an empty `Optional` to omit the event. The mapper must not block.
+   *
+   * @since 2.0.0
    */
   def registerEnvelopeMapper[A, B](
       inputEventClass: Class[A],
-      mapEnvelope: JFunction[EventEnvelope[A], Optional[B]]): Transformation = {
+      mapEnvelope: JFunction[? >: EventEnvelope[A], ? <: Optional[? <: B]]): Transformation = {
     implicit val inputClassTag: ClassTag[A] = ClassTag(inputEventClass)
-    new Transformation(delegate.registerEnvelopeMapper[A, B](envelope => mapEnvelope.apply(envelope).toScala))
+    new Transformation(delegate.registerEnvelopeMapper[A, B] { envelope =>
+      val mapped: Optional[? <: B] = mapEnvelope.apply(envelope)
+      mapped.toScala
+    })
   }
 
   def registerAsyncOrElseMapper(f: AnyRef => CompletionStage[Optional[AnyRef]]): Transformation = {

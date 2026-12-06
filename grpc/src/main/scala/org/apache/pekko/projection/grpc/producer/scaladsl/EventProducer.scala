@@ -123,6 +123,8 @@ object EventProducer {
     /**
      * Register a synchronous mapper that can read the event envelope, including its metadata.
      * Return `None` to omit the event. The mapper must not block.
+     *
+     * @since 2.0.0
      */
     def registerEnvelopeMapper[A: ClassTag, B](mapEnvelope: EventEnvelope[A] => Option[B]): Transformation =
       registerAsyncEnvelopeMapper[A, B] { envelope =>
