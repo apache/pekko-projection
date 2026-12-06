@@ -43,6 +43,7 @@ import pekko.projection.TestTags
 import pekko.projection.internal.ManagementState
 import com.typesafe.config.Config
 import com.typesafe.config.ConfigFactory
+import com.typesafe.config.ConfigValueFactory
 import org.scalatest.wordspec.AnyWordSpecLike
 import org.scalatest.OptionValues
 import org.scalatest.Tag
@@ -114,7 +115,9 @@ object JdbcOffsetStoreSpec {
   }
 }
 
-class H2JdbcOffsetStoreSpec extends JdbcOffsetStoreSpec(JdbcOffsetStoreSpec.H2SpecConfig)
+class H2JdbcOffsetStoreSpec extends JdbcOffsetStoreSpec(JdbcOffsetStoreSpec.H2SpecConfig) {
+  tableSpecificIndexTests("PUBLIC")
+}
 
 abstract class JdbcOffsetStoreSpec(specConfig: JdbcSpecConfig)
     extends ScalaTestWithActorTestKit(specConfig.config)
@@ -175,6 +178,53 @@ abstract class JdbcOffsetStoreSpec(specConfig: JdbcSpecConfig)
         }
       }
     }.futureValue
+  }
+
+  protected def tableSpecificIndexTests(schema: String): Unit = {
+    "Table-specific offset indexes" must {
+      s"index both co-located tables and survive dropping the other table [$dialectLabel]" taggedAs (specConfig.tag) in {
+        def store(table: String): JdbcOffsetStore[JdbcSession] = {
+          val config = settings.config
+            .withValue("offset-store.table", ConfigValueFactory.fromAnyRef(table))
+            .withValue("offset-store.management-table", ConfigValueFactory.fromAnyRef(s"${table}_management"))
+            .withValue("offset-store.table-specific-index", ConfigValueFactory.fromAnyRef(Boolean.box(true)))
+          new JdbcOffsetStore(system, settings.copy(config = config), specConfig.jdbcSessionFactory _)
+        }
+
+        def secondaryIndexColumns(table: String): Map[String, Seq[String]] =
+          withConnection(specConfig.jdbcSessionFactory _) { conn =>
+            tryWithResource(conn.getMetaData.getIndexInfo(null, schema, table, false, false)) { rows =>
+              val entries = Vector.newBuilder[(String, String)]
+              while (rows.next()) {
+                if (rows.getBoolean("NON_UNIQUE"))
+                  entries += rows.getString("INDEX_NAME") -> rows.getString("COLUMN_NAME")
+              }
+              entries.result().groupMap(_._1)(_._2)
+            }
+          }(settings.executionContext).futureValue
+
+        val ordersTable = "projection_orders"
+        val productsTable = "projection_products"
+        val orders = store(ordersTable)
+        val products = store(productsTable)
+        try {
+          orders.createIfNotExists().futureValue
+          products.createIfNotExists().futureValue
+          products.createIfNotExists().futureValue
+          val first = secondaryIndexColumns(ordersTable)
+          val second = secondaryIndexColumns(productsTable)
+          first.values.toList shouldBe List(Seq("projection_name"))
+          second.values.toList shouldBe List(Seq("projection_name"))
+          first.keySet.intersect(second.keySet) shouldBe empty
+          orders.dropIfExists().futureValue
+          secondaryIndexColumns(ordersTable) shouldBe empty
+          secondaryIndexColumns(productsTable) shouldBe second
+        } finally {
+          try orders.dropIfExists().futureValue
+          finally products.dropIfExists().futureValue
+        }
+      }
+    }
   }
 
   private def genRandomProjectionId() = ProjectionId(UUID.randomUUID().toString, "00")

@@ -58,6 +58,10 @@ case class JdbcSettings(config: Config, executionContext: ExecutionContext) {
 
   }
 
+  private[jdbc] def createOffsetTableStatements: Seq[String] =
+    if (config.getBoolean("offset-store.table-specific-index")) dialect.createTableStatementsWithTableSpecificIndex
+    else dialect.createTableStatements
+
 }
 
 /**
