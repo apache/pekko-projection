@@ -27,10 +27,53 @@ import pekko.annotation.InternalApi
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.query.typed.scaladsl.EventTimestampQuery
 import pekko.persistence.query.typed.scaladsl.LoadEventQuery
+import pekko.persistence.state.javadsl.DurableStateStore
+import pekko.persistence.state.javadsl.GetObjectResult
 import pekko.projection.BySlicesSourceProvider
+import pekko.projection.internal.CanTriggerReplay
 import pekko.projection.javadsl
 import pekko.projection.scaladsl
 import pekko.stream.scaladsl.Source
+
+@InternalApi private[projection] object BySliceSourceProviderAdapter {
+  def apply[Offset, Envelope](
+      delegate: javadsl.SourceProvider[Offset, Envelope]): BySliceSourceProviderAdapter[Offset, Envelope] =
+    delegate match {
+      case store: DurableStateStore[?] => withDurableState(delegate, store)
+      case replay: CanTriggerReplay    => new ReplayAdapter(delegate, replay)
+      case _                           => new BySliceSourceProviderAdapter(delegate)
+    }
+
+  private def withDurableState[Offset, Envelope, State](
+      delegate: javadsl.SourceProvider[Offset, Envelope],
+      durableState: DurableStateStore[State]): BySliceSourceProviderAdapter[Offset, Envelope] =
+    delegate match {
+      case replay: CanTriggerReplay =>
+        new ReplayAdapter(delegate, replay) with DurableLookup[State] {
+          protected val store = durableState
+        }
+      case _ =>
+        new BySliceSourceProviderAdapter(delegate) with DurableLookup[State] {
+          protected val store = durableState
+        }
+    }
+
+  private class ReplayAdapter[Offset, Envelope](
+      delegate: javadsl.SourceProvider[Offset, Envelope],
+      replay: CanTriggerReplay)
+      extends BySliceSourceProviderAdapter(delegate)
+      with CanTriggerReplay {
+    private[pekko] override def triggerReplay(persistenceId: String, fromSeqNr: Long): Unit =
+      replay.triggerReplay(persistenceId, fromSeqNr)
+  }
+
+  private trait DurableLookup[State] extends DurableStateStore[State] {
+    protected def store: DurableStateStore[State]
+
+    override def getObject(persistenceId: String): CompletionStage[GetObjectResult[State]] =
+      store.getObject(persistenceId)
+  }
+}
 
 /**
  * INTERNAL API: Adapter from javadsl.SourceProvider to scaladsl.SourceProvider
