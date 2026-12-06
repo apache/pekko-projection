@@ -74,7 +74,10 @@ import slick.jdbc.JdbcProfile
       // oracle must always use quoted + uppercase
       case _: slick.jdbc.OracleProfile =>
         (OracleDialect(slickSettings.schema, slickSettings.table, slickSettings.managementTable), false)
-
+      case _ =>
+        throw new IllegalArgumentException(
+          s"Slick JDBC profile [${databaseConfig.profileName}] is not supported by Pekko Projection. " +
+          s"See '${SlickSettings.configPath}.profile' in reference.conf for the supported profiles.")
     }
   }
 
