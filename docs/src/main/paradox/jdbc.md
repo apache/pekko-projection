@@ -89,8 +89,15 @@ Most applications will use database connections to read data, for instance to re
 
 ## exactly-once
 
-The offset is stored in the same transaction used for the user defined `handler`, which means exactly-once
-processing semantics if the projection is restarted from previously stored offset.
+`JdbcProjection.exactlyOnce` stores the offset and commits the handler's database changes in the same
+transaction for each envelope. On restart, the source uses the last committed offset.
+
+If a read event adapter expands one stored event into several events, the journal may emit several
+envelopes with the same offset. With an exclusive offset, such as the JDBC journal's `eventsByTag`
+offset, committing the first envelope advances the checkpoint past the whole stored event. If the
+projection stops before a later envelope with that offset commits, the source skips it on restart.
+Have the adapter return one event containing the logical sub-events and handle them in the same JDBC
+transaction, or persist them as separate journal events with distinct offsets.
 
 Scala
 :  @@snip [JdbcProjectionDocExample.scala](/examples/src/test/scala/docs/jdbc/JdbcProjectionDocExample.scala) { #projection-imports #exactlyOnce }
@@ -137,8 +144,9 @@ the window is defined in configuration section `pekko.projection.grouped`.
 When using `groupedWithin` the handler is a @scala[`JdbcHandler[Seq[EventEnvelope[ShoppingCart.Event]]]`]@java[`JdbcHandler<List<EventEnvelope<ShoppingCart.Event>>>`].
 The @ref:[`GroupedShoppingCartHandler` is shown below](#grouped-handler).
 
-The offset is stored in the same transaction used for the user defined `handler`, which means exactly-once
-processing semantics if the projection is restarted from previously stored offset.
+The offset is stored in the same transaction as the handler's database changes for each group.
+Grouping by count or time does not guarantee that envelopes sharing an offset fall into the same
+transaction. The same [restart caveat](#exactly-once) applies.
 
 ## Handler
 
