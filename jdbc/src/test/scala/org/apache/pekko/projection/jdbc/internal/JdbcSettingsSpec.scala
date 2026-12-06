@@ -204,7 +204,7 @@ class JdbcSettingsSpec extends TestSuite with Matchers with AnyWordSpecLike with
     }
   }
 
-  "PostgreSQL offset index naming" must {
+  "Table-specific offset index naming" must {
     def settings(
         table: String = "offsets",
         schema: String = "",
@@ -216,7 +216,7 @@ class JdbcSettingsSpec extends TestSuite with Matchers with AnyWordSpecLike with
         .withValue("offset-store.table", ConfigValueFactory.fromAnyRef(table))
         .withValue("offset-store.schema", ConfigValueFactory.fromAnyRef(schema))
         .withValue("offset-store.use-lowercase-schema", ConfigValueFactory.fromAnyRef(Boolean.box(lowerCase)))
-        .withValue("offset-store.postgres-table-specific-index", ConfigValueFactory.fromAnyRef(Boolean.box(perTable)))
+        .withValue("offset-store.table-specific-index", ConfigValueFactory.fromAnyRef(Boolean.box(perTable)))
       JdbcSettings(config, ExecutionContext.parasitic)
     }
 
@@ -224,15 +224,16 @@ class JdbcSettingsSpec extends TestSuite with Matchers with AnyWordSpecLike with
 
     def indexName(value: JdbcSettings): String = indexStatement(value).split(" ")(5).stripPrefix("\"").stripSuffix("\"")
 
-    "keep the historical name by default and for other dialects" in {
-      val config = ConfigFactory.load().getConfig("pekko.projection.jdbc")
-        .withValue("dialect", ConfigValueFactory.fromAnyRef("postgres-dialect"))
-      val default = JdbcSettings(config, ExecutionContext.parasitic)
-      val legacy = settings()
-      val h2 = settings(perTable = true, dialect = "h2-dialect")
-      indexName(default) shouldBe "projection_name_index"
-      indexName(legacy) shouldBe "projection_name_index"
-      indexName(h2) shouldBe "projection_name_index"
+    "keep the historical default for PostgreSQL and H2 and leave other dialects unchanged" in {
+      List("postgres-dialect", "h2-dialect").foreach { dialect =>
+        val config = ConfigFactory.load().getConfig("pekko.projection.jdbc")
+          .withValue("dialect", ConfigValueFactory.fromAnyRef(dialect))
+        indexName(JdbcSettings(config, ExecutionContext.parasitic)) shouldBe "projection_name_index"
+      }
+      List("mysql-dialect", "mssql-dialect", "oracle-dialect").foreach { dialect =>
+        settings(perTable = true, dialect = dialect).createOffsetTableStatements shouldBe
+        settings(dialect = dialect).createOffsetTableStatements
+      }
     }
 
     "give two custom tables in the same schema distinct bounded and stable index names" in {
@@ -243,7 +244,7 @@ class JdbcSettingsSpec extends TestSuite with Matchers with AnyWordSpecLike with
 
       indexName(first) should not be indexName(second)
       indexName(first) shouldBe indexName(unqualified)
-      (indexName(first) should fullyMatch).regex("pekko_projection_name_[0-9a-f]{40}")
+      indexName(first) should startWith("idx_orders_")
       indexName(first).length should be <= 63
       indexStatement(first) should include(s"on analytics.${first.table} (projection_name)")
       first.dialect.dropTableStatement shouldBe s"drop table if exists analytics.${first.table};"
@@ -257,6 +258,15 @@ class JdbcSettingsSpec extends TestSuite with Matchers with AnyWordSpecLike with
       indexName(folded) shouldBe indexName(lower)
       indexName(quoted) should not be indexName(lower)
       indexStatement(quoted) should endWith("""on "Analytics"."DailyOrders" ("PROJECTION_NAME");""")
+    }
+
+    "produce safe identifiers for H2 quoted table names longer than PostgreSQL allows" in {
+      val prefix = "Today's orders!" + "é" * 32
+      val first = settings(prefix + "a", lowerCase = false, perTable = true, dialect = "h2-dialect")
+      val second = settings(prefix + "b", lowerCase = false, perTable = true, dialect = "h2-dialect")
+      (indexName(first) should fullyMatch).regex("[A-Za-z_][A-Za-z0-9_]{0,62}")
+      indexName(first) should startWith("idx_Today_s_orders_")
+      indexName(first) should not be indexName(second)
     }
 
     "reject names PostgreSQL would truncate when opting in" in {

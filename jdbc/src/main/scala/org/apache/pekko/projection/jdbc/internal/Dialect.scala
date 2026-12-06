@@ -42,6 +42,7 @@ private[projection] trait Dialect {
   def managementTableName: String
 
   def createTableStatements: Seq[String]
+  private[jdbc] def createTableStatementsWithTableSpecificIndex: Seq[String] = createTableStatements
   def dropTableStatement: String
 
   def readOffsetQuery: String
@@ -63,6 +64,15 @@ private[projection] trait Dialect {
  */
 @InternalApi
 private[projection] object DialectDefaults {
+
+  // Index names are local to the table's schema, so the unqualified physical table name is sufficient.
+  def tableSpecificIndexName(tableName: String): String = {
+    // Keep the generated name ASCII and at most 63 bytes, even for quoted or non-ASCII table names.
+    val prefix = tableName.take(31).replaceAll("[^a-zA-Z0-9_]", "_")
+    val digest = MessageDigest.getInstance("SHA-256").digest(tableName.getBytes(UTF_8))
+    val suffix = HexFormat.of().formatHex(digest, 0, 12)
+    s"idx_${prefix}_pn_$suffix"
+  }
 
   def createTableStatement(table: String): Seq[String] =
     createTableStatement(table, "PROJECTION_NAME_INDEX")
@@ -203,6 +213,10 @@ private[projection] case class H2Dialect(
   override val createTableStatements: Seq[String] =
     DialectDefaults.createTableStatement(table).map(s => transform(s))
 
+  override private[jdbc] def createTableStatementsWithTableSpecificIndex: Seq[String] =
+    DialectDefaults.createTableStatement(table, DialectDefaults.tableSpecificIndexName(transform(tableName))).map(
+      transform)
+
   override val dropTableStatement: String = transform(DialectDefaults.dropTableStatement(table))
 
   override val readOffsetQuery: String = transform(DialectDefaults.readOffsetQuery(table))
@@ -266,14 +280,12 @@ private[projection] case class PostgresDialect(
   override val createTableStatements =
     DialectDefaults.createTableStatement(table).map(s => transform(s))
 
-  private[jdbc] def createTableStatementsWithTableSpecificIndex: Seq[String] = {
-    val nameBytes = transform(tableName).getBytes(UTF_8)
-    // Don't assign different index names to aliases that PostgreSQL would truncate to the same table.
-    require(nameBytes.length <= 63, "PostgreSQL offset-store table name must be no longer than 63 UTF-8 bytes")
-    // PostgreSQL places an index in the table's schema; omit the schema so a search-path alias gives the same name.
-    val digest = MessageDigest.getInstance("SHA-256").digest(nameBytes)
-    val suffix = HexFormat.of().formatHex(digest, 0, 20)
-    DialectDefaults.createTableStatement(table, s"pekko_projection_name_$suffix").map(s => transform(s))
+  override private[jdbc] def createTableStatementsWithTableSpecificIndex: Seq[String] = {
+    val physicalName = transform(tableName)
+    // PostgreSQL would silently truncate the table identifier, unlike H2.
+    require(physicalName.getBytes(UTF_8).length <= 63,
+      "PostgreSQL offset-store table name must be no longer than 63 UTF-8 bytes")
+    DialectDefaults.createTableStatement(table, DialectDefaults.tableSpecificIndexName(physicalName)).map(transform)
   }
 
   override def dropTableStatement: String =
