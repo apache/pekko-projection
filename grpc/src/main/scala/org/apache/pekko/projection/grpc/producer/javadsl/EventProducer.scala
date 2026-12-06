@@ -68,17 +68,12 @@ object EventProducer {
       sources: java.util.Set[EventProducerSource],
       interceptor: Optional[EventProducerInterceptor]): JapiFunction[HttpRequest, CompletionStage[HttpResponse]] = {
     val scalaProducerSources = sources.asScala.map(_.asScala).toSet
-    val eventsBySlicesQueriesPerStreamId =
-      org.apache.pekko.projection.grpc.producer.scaladsl.EventProducer
-        .eventsBySlicesQueriesForStreamIds(scalaProducerSources, system)
-    val currentEventsByPersistenceIdQueriesForStreamIds =
-      org.apache.pekko.projection.grpc.producer.scaladsl.EventProducer
-        .currentEventsByPersistenceIdQueriesForStreamIds(scalaProducerSources, system)
+    val queries = org.apache.pekko.projection.grpc.producer.scaladsl.EventProducer
+      .streamQueriesForSources(scalaProducerSources, system)
 
     val eventProducerService = new EventProducerServiceImpl(
       system,
-      eventsBySlicesQueriesPerStreamId,
-      currentEventsByPersistenceIdQueriesForStreamIds,
+      queries,
       scalaProducerSources,
       interceptor.toScala.map(new EventProducerInterceptorAdapter(_)))
 

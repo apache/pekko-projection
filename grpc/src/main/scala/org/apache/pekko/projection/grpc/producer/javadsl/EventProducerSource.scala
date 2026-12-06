@@ -13,6 +13,8 @@
 
 package org.apache.pekko.projection.grpc.producer.javadsl
 
+import java.util.function.{ Function => JFunction, Predicate }
+
 import org.apache.pekko
 import pekko.annotation.ApiMayChange
 import pekko.persistence.query.typed.EventEnvelope
@@ -25,26 +27,56 @@ import pekko.projection.grpc.producer.EventProducerSettings
  * @param settings The event producer settings used (can be shared for multiple sources)
  */
 @ApiMayChange
-final class EventProducerSource(
+final class EventProducerSource private (
     val entityType: String,
     val streamId: String,
     val transformation: Transformation,
     val settings: EventProducerSettings,
-    val producerFilter: java.util.function.Predicate[EventEnvelope[Any]]) {
+    val producerFilter: Predicate[EventEnvelope[Any]],
+    snapshotTransformation: Option[JFunction[Any, Any]]) {
+
+  def this(
+      entityType: String,
+      streamId: String,
+      transformation: Transformation,
+      settings: EventProducerSettings,
+      producerFilter: Predicate[EventEnvelope[Any]]) =
+    this(entityType, streamId, transformation, settings, producerFilter, None)
 
   def this(entityType: String, streamId: String, transformation: Transformation, settings: EventProducerSettings) =
     this(entityType, streamId, transformation, settings, producerFilter = _ => true)
 
   def withProducerFilter[Event](
-      producerFilter: java.util.function.Predicate[EventEnvelope[Event]]): EventProducerSource =
+      producerFilter: Predicate[EventEnvelope[Event]]): EventProducerSource =
     new EventProducerSource(
       entityType,
       streamId,
       transformation,
       settings,
-      producerFilter.asInstanceOf[java.util.function.Predicate[EventEnvelope[Any]]])
+      producerFilter.asInstanceOf[Predicate[EventEnvelope[Any]]],
+      snapshotTransformation)
 
-  def asScala: org.apache.pekko.projection.grpc.producer.scaladsl.EventProducer.EventProducerSource =
-    org.apache.pekko.projection.grpc.producer.scaladsl.EventProducer
+  /**
+   * Start live queries and entity replays from snapshots when they are available.
+   * The journal must implement the snapshot variants of both queries. The result of
+   * this function initializes the consumer's state after the normal event transformation.
+   *
+   * @since 2.0.0
+   */
+  def withStartingFromSnapshots[Snapshot, Event](transform: JFunction[Snapshot, Event]): EventProducerSource = {
+    require(transform ne null, "Snapshot transformation must not be null")
+    new EventProducerSource(
+      entityType,
+      streamId,
+      transformation,
+      settings,
+      producerFilter,
+      Some(transform.asInstanceOf[JFunction[Any, Any]]))
+  }
+
+  def asScala: org.apache.pekko.projection.grpc.producer.scaladsl.EventProducer.EventProducerSource = {
+    val source = org.apache.pekko.projection.grpc.producer.scaladsl.EventProducer
       .EventProducerSource(entityType, streamId, transformation.delegate, settings, producerFilter.test)
+    snapshotTransformation.fold(source)(transform => source.withStartingFromSnapshots(transform.apply))
+  }
 }
