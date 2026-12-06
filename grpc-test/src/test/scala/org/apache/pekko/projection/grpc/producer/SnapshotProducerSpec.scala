@@ -57,6 +57,7 @@ import pekko.projection.grpc.producer.scaladsl.EventProducer.Transformation
 import pekko.stream.scaladsl.Sink
 import pekko.stream.scaladsl.Source
 import com.typesafe.config.ConfigFactory
+import io.grpc.Status
 import org.scalatest.wordspec.AnyWordSpecLike
 
 object SnapshotProducerSpec {
@@ -241,6 +242,10 @@ class SnapshotProducerSpec
           envelopes.head.source shouldBe "SN"
           envelopes.head.tags shouldBe Set("cart")
           envelopes.head.eventMetadata shouldBe Some("captured in a snapshot")
+          // The snapshot can be streamed at sequence 7 without a journal event at that sequence.
+          reader.timestampOf(snapshotPid, 7L).futureValue shouldBe None
+          val missing = reader.loadEnvelope[String](snapshotPid, 7L).failed.futureValue
+          Status.fromThrowable(missing).getCode shouldBe Status.Code.NOT_FOUND
           reader.timestampOf(snapshotPid, 9L).futureValue shouldBe Some(timestamp)
           reader.loadEnvelope[String](snapshotPid, 9L).futureValue.event shouldBe "public:loaded"
         }
