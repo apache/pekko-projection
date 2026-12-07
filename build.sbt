@@ -17,6 +17,8 @@ sourceDistIncubating := false
 
 ThisBuild / evictionErrorLevel := Level.Info
 ThisBuild / resolvers += Resolver.ApacheMavenSnapshotsRepo
+// needed while pekko-persistence-cassandra 2.0.0 is a release candidate that is not yet in Maven Central
+ThisBuild / resolvers += Resolver.ApacheMavenStagingRepo
 ThisBuild / reproducibleBuildsCheckResolver := Resolver.ApacheMavenStagingRepo
 ThisBuild / javafmtFormatterCompatibleJavaVersion := 17
 
