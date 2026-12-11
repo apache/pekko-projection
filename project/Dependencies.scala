@@ -31,7 +31,7 @@ object Dependencies {
     val pekkoHttp = "2.0.1"
     val pekkoPersistenceJdbc = PekkoPersistenceJDBCDependency.version
     val pekkoPersistenceR2dbc = PekkoPersistenceR2DBCDependency.version
-    val pekkoPersistenceCassandra = "1.1.0"
+    val pekkoPersistenceCassandra = "2.0.0"
     val connectors = PekkoConnectorsDependency.version
     val connectorsKafka = PekkoConnectorsKafkaDependency.version
     val slick = "3.6.1"
