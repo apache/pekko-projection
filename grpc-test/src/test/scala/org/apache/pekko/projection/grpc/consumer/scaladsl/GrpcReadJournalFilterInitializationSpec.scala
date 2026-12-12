@@ -43,14 +43,17 @@ class GrpcReadJournalFilterInitializationSpec
     with AnyWordSpecLike
     with LogCapturing {
 
-  private class RecordingEventProducerService(initialRequests: ActorRef[proto.StreamIn])
+  private class RecordingEventProducerService(initialRequests: ActorRef[proto.StreamIn],
+      updates: ActorRef[proto.StreamIn])
       extends proto.EventProducerService {
     override def eventsBySlices(in: Source[proto.StreamIn, NotUsed]): Source[proto.StreamOut, NotUsed] =
       in.zipWithIndex.mapConcat {
         case (request, 0L) =>
           initialRequests ! request
           Nil
-        case _ => Nil
+        case (request, _) =>
+          updates ! request
+          Nil
       }
 
     override def eventTimestamp(in: proto.EventTimestampRequest): Future[proto.EventTimestampResponse] =
@@ -64,7 +67,9 @@ class GrpcReadJournalFilterInitializationSpec
     "send the current filter in the first request each time a source is materialized" in {
       val streamId = "reusable-source"
       val initialRequests = createTestProbe[proto.StreamIn]()
-      val handler = proto.EventProducerServiceHandler(new RecordingEventProducerService(initialRequests.ref))
+      val updates = createTestProbe[proto.StreamIn]()
+      val handler =
+        proto.EventProducerServiceHandler(new RecordingEventProducerService(initialRequests.ref, updates.ref))
       val binding = Http().newServerAt("127.0.0.1", 0).bind(handler).futureValue
       val journal = GrpcReadJournal(
         GrpcQuerySettings(streamId),
@@ -75,12 +80,12 @@ class GrpcReadJournalFilterInitializationSpec
       try {
         val registry = ConsumerFilter(system).ref
         val filterProbe = createTestProbe[ConsumerFilter.CurrentFilter]()
+        // Construct the source before the first update: no filter should be cached here.
+        val source = journal.eventsBySlices[String](streamId, 0, 1023, NoOffset)
         val before = ConsumerFilter.ExcludeTags(Set("before"))
         registry ! ConsumerFilter.UpdateFilter(streamId, Seq(before))
         registry ! ConsumerFilter.GetFilter(streamId, filterProbe.ref)
         filterProbe.expectMessage(ConsumerFilter.CurrentFilter(streamId, Seq(before)))
-
-        val source = journal.eventsBySlices[String](streamId, 0, 1023, NoOffset)
 
         def expectInit(tag: String): Unit = {
           val criterion = proto.FilterCriteria(proto.FilterCriteria.Message.ExcludeTags(proto.ExcludeTags(Seq(tag))))
@@ -95,6 +100,11 @@ class GrpcReadJournalFilterInitializationSpec
         registry ! ConsumerFilter.UpdateFilter(streamId, Seq(ConsumerFilter.RemoveExcludeTags(Set("before")), after))
         registry ! ConsumerFilter.GetFilter(streamId, filterProbe.ref)
         filterProbe.expectMessage(ConsumerFilter.CurrentFilter(streamId, Seq(after)))
+
+        // Before opening the second call, the active one must still receive its live diff.
+        updates.receiveMessage().getFilter.criteria should contain theSameElementsAs Seq(
+          proto.FilterCriteria(proto.FilterCriteria.Message.RemoveExcludeTags(proto.RemoveExcludeTags(Seq("before")))),
+          proto.FilterCriteria(proto.FilterCriteria.Message.ExcludeTags(proto.ExcludeTags(Seq("after")))))
 
         val secondRun = source.via(killSwitch.flow).runWith(Sink.ignore)
         expectInit("after")
