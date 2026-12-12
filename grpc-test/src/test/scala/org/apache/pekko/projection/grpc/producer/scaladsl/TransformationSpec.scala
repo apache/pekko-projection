@@ -73,7 +73,7 @@ class TransformationSpec extends AnyWordSpec with Matchers with ScalaFutures {
       val asyncResult = Promise[Option[String]]()
       val typed = Transformation.empty
         .registerOrElseMapper(_ => Some("fallback"))
-        .registerEnvelopeMapper[Long, String](_ => Some("long"))
+        .registerEnvelopeMapper[CharSequence, String](_ => Some("sequence"))
         .registerMapper[String, String](_ => Some("event"))
       val sync = typed.registerEnvelopeMapper[String, String](env => Some(env.persistenceId))
       sync(envelope("payload")).futureValue should ===(Some("pid1"))
@@ -86,7 +86,7 @@ class TransformationSpec extends AnyWordSpec with Matchers with ScalaFutures {
       sync(envelope("payload")).futureValue should ===(Some("pid1"))
       Transformation.empty
         .registerOrElseMapper(_ => Some("fallback"))
-        .registerEnvelopeMapper[Long, String](_ => Some("long"))
+        .registerEnvelopeMapper[CharSequence, String](_ => Some("sequence"))
         .apply(envelope("payload"))
         .futureValue should ===(Some("fallback"))
     }
