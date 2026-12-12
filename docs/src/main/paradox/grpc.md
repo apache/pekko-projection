@@ -154,6 +154,30 @@ against the producer filter, since the purpose of the filter is to decide whethe
 emitted or not. Once an event of an entity has passed the producer filter, the consumer can replay the earlier
 events of that entity.
 
+#### Producer topic filters
+
+To filter the regular event stream by topic, tag the events with the topic name prefixed by `t:`, for example
+`t:shop/east/cart`. Then set a topic expression on the producer source:
+
+Scala
+:  ```scala
+   source.withTopicProducerFilter("shop/+/cart")
+   ```
+
+Java
+:  ```java
+   source.withTopicProducerFilter("shop/+/cart");
+   ```
+
+A `+` matches exactly one level. A `#` at the end matches the parent topic and any number of levels below it,
+so `shop/#` matches both `shop` and `shop/east/cart`. Separators are significant, even at the end of a topic.
+A lone `#` includes all events, including those without a topic tag. A new topic filter replaces any previous
+producer filter. If you use a different nonempty prefix for topic tags, configure
+`pekko.projection.grpc.producer.filter.topic-tag-prefix` or set it with `EventProducerSettings.withTopicTagPrefix`.
+
+Use a consistent topic tag for all events of an entity when possible. As with other producer filters,
+per-entity replay can still deliver events that did not match the expression. This filter is not access control.
+
 ### Consumer defined filter
 
 The consumer may define declarative filters that are sent to the producer and evaluated on the producer side
