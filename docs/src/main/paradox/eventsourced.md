@@ -69,6 +69,10 @@ function. For example, transform a cart snapshot into a “replace the cart cont
 On restart the provider passes the projection's stored offset to the journal, or `NoOffset` if none exists.
 The journal selects the snapshots and subsequent events; choosing this provider does not enable snapshot writes.
 
+If your journal implements `EventsBySliceStartingFromSnapshotsQuery` but not `EventsBySliceQuery`, call
+`sliceRanges` and `sliceForPersistenceId` on the journal itself. In both Scala and Java, the corresponding
+`EventSourcedProvider` helpers require `EventsBySliceQuery`.
+
 This provider does not add snapshot support to the R2DBC integration. The currently used R2DBC read journal
 does not implement the snapshot query, and the projection's R2DBC offset store can reject a snapshot whose
 sequence number skips intermediate events. Use a journal and offset store that support those semantics.
