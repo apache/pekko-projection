@@ -238,6 +238,28 @@ H2
 
 The schema can be created and dropped using the methods `JdbcProjection.createTablesIfNotExists` and `JdbcProjection.dropTablesIfExists`. This is particularly useful when writting tests. For production enviornments, we recommend creating the schema before deploying the application.
 
+### Multiple offset tables in one schema
+
+PostgreSQL and H2 require index names to be unique within a schema, not just within a table.
+When creating multiple offset tables in one schema, set
+`pekko.projection.jdbc.offset-store.table-specific-index = true` on each configuration that calls
+`JdbcProjection.createTablesIfNotExists`. Each offset table then gets a secondary index on `projection_name`
+whose name includes a readable prefix of the table name and a hash of its full name. Specify the unqualified
+offset table name in `offset-store.table` and the schema separately in `offset-store.schema`. Use the same
+spelling for every configuration targeting the same physical table, including on case-insensitive H2 databases.
+On PostgreSQL the table name must fit the default identifier limit of 63 UTF-8 bytes. The setting has no
+effect on other dialects; it does not change the table, data, primary key, or offset queries.
+
+If the stores have independent create/drop lifecycles, configure a distinct `offset-store.management-table`
+for each store as well. If you deliberately share a management table, do not call
+`JdbcProjection.dropTablesIfExists` for one store independently: it also drops that store's configured
+management table.
+
+The option is off by default. It does not rename or drop existing indexes. Enabling it for an existing offset
+table may add a second index on the same column; check the schema first and use your normal migration process
+if you want to remove a redundant index. If you manage DDL externally, choose a distinct index name per offset table
+in your migration and do not enable automatic index creation for that purpose.
+
 ## Offset types
 
 The supported offset types of the `JdbcProjection` are:

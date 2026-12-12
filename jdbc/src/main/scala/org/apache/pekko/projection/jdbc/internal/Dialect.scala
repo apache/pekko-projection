@@ -17,6 +17,9 @@ import org.apache.pekko
 import pekko.annotation.InternalApi
 import pekko.util.Helpers.toRootLowerCase
 
+import java.nio.charset.StandardCharsets.UTF_8
+import java.security.MessageDigest
+import java.util.HexFormat
 import java.util.Locale
 
 /**
@@ -39,6 +42,7 @@ private[projection] trait Dialect {
   def managementTableName: String
 
   def createTableStatements: Seq[String]
+  private[jdbc] def createTableStatementsWithTableSpecificIndex: Seq[String] = createTableStatements
   def dropTableStatement: String
 
   def readOffsetQuery: String
@@ -61,7 +65,19 @@ private[projection] trait Dialect {
 @InternalApi
 private[projection] object DialectDefaults {
 
+  // Index names are local to the table's schema, so the unqualified physical table name is sufficient.
+  def tableSpecificIndexName(tableName: String): String = {
+    // Keep the generated name ASCII and at most 63 bytes, even for quoted or non-ASCII table names.
+    val prefix = tableName.take(31).replaceAll("[^a-zA-Z0-9_]", "_")
+    val digest = MessageDigest.getInstance("SHA-256").digest(tableName.getBytes(UTF_8))
+    val suffix = HexFormat.of().formatHex(digest, 0, 12)
+    s"idx_${prefix}_pn_$suffix"
+  }
+
   def createTableStatement(table: String): Seq[String] =
+    createTableStatement(table, "PROJECTION_NAME_INDEX")
+
+  def createTableStatement(table: String, indexName: String): Seq[String] =
     Seq(
       s"""CREATE TABLE IF NOT EXISTS $table (
          |  "PROJECTION_NAME" VARCHAR(255) NOT NULL,
@@ -73,7 +89,7 @@ private[projection] object DialectDefaults {
          |  PRIMARY KEY("PROJECTION_NAME", "PROJECTION_KEY")
          |);""".stripMargin,
       // create index
-      s"""CREATE INDEX IF NOT EXISTS "PROJECTION_NAME_INDEX" on $table ("PROJECTION_NAME");""")
+      s"""CREATE INDEX IF NOT EXISTS "$indexName" on $table ("PROJECTION_NAME");""")
 
   def dropTableStatement(table: String): String =
     s"""DROP TABLE IF EXISTS $table;"""
@@ -197,6 +213,10 @@ private[projection] case class H2Dialect(
   override val createTableStatements: Seq[String] =
     DialectDefaults.createTableStatement(table).map(s => transform(s))
 
+  override private[jdbc] def createTableStatementsWithTableSpecificIndex: Seq[String] =
+    DialectDefaults.createTableStatement(table, DialectDefaults.tableSpecificIndexName(transform(tableName))).map(
+      transform)
+
   override val dropTableStatement: String = transform(DialectDefaults.dropTableStatement(table))
 
   override val readOffsetQuery: String = transform(DialectDefaults.readOffsetQuery(table))
@@ -259,6 +279,14 @@ private[projection] case class PostgresDialect(
 
   override val createTableStatements =
     DialectDefaults.createTableStatement(table).map(s => transform(s))
+
+  override private[jdbc] def createTableStatementsWithTableSpecificIndex: Seq[String] = {
+    val physicalName = transform(tableName)
+    // PostgreSQL would silently truncate the table identifier, unlike H2.
+    require(physicalName.getBytes(UTF_8).length <= 63,
+      "PostgreSQL offset-store table name must be no longer than 63 UTF-8 bytes")
+    DialectDefaults.createTableStatement(table, DialectDefaults.tableSpecificIndexName(physicalName)).map(transform)
+  }
 
   override def dropTableStatement: String =
     transform(DialectDefaults.dropTableStatement(table))
