@@ -113,8 +113,11 @@ For graceful stop it is recommended to use @scala[`ProjectionBehavior.Stop`]@jav
 
 Suppose a sales Projection and an inventory Projection both read `Order` events for slices 0–255.
 If they run in the same actor system, they can share one live journal query instead of polling separately.
-Give each Projection its own `ProjectionId`. Sharing is local to an actor system and requires the same
-firehose plugin ID, entity type and exact slice range. Overlapping ranges alone are not enough.
+Give sales and inventory different `ProjectionId` names. With R2DBC timestamp offsets, changing only the key
+does not isolate checkpoints for the same slices.
+
+Sharing is local to an actor system and requires the same firehose plugin ID, entity type and exact slice range.
+Overlapping ranges alone are not enough.
 
 The underlying read journal must support events by slices with `TimestampOffset`. For example, to opt in
 with the R2DBC read journal, set its plugin ID as the firehose delegate in `application.conf`:
