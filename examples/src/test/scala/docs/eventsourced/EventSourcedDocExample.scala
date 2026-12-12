@@ -66,5 +66,23 @@ object EventSourcedDocExample {
           minSlice,
           maxSlice)
     // #eventsBySlicesSourceProvider
+
+    // #initialQueryOffset
+    import scala.concurrent.Future
+
+    import pekko.persistence.query.PersistenceQuery
+    import pekko.persistence.query.typed.scaladsl.EventsBySliceQuery
+
+    def withInitialOffset(initialOffset: Offset): SourceProvider[Offset, EventEnvelope[ShoppingCart.Event]] = {
+      val query = PersistenceQuery(system).readJournalFor[EventsBySliceQuery](R2dbcReadJournal.Identifier)
+      EventSourcedProvider.eventsBySlices[ShoppingCart.Event](
+        system,
+        query,
+        entityType,
+        minSlice,
+        maxSlice,
+        () => Future.successful(initialOffset))
+    }
+    // #initialQueryOffset
   }
 }
