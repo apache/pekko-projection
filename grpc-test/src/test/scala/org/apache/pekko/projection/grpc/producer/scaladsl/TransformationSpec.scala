@@ -61,9 +61,11 @@ class TransformationSpec extends AnyWordSpec with Matchers with ScalaFutures {
       transformer(envelope("whatever", Some("meta"))).futureValue should ===(Some("meta"))
     }
 
-    "fail by default if no transformer exist for event" in {
-      val transformer = Transformation.empty
-      transformer(envelope("whatever", Some("meta"))).failed.futureValue
+    "explain how to fix a missing event transformation" in {
+      val failure = Transformation.empty(envelope("whatever", Some("meta"))).failed.futureValue
+      failure shouldBe a[IllegalArgumentException]
+      failure.getMessage should include("java.lang.String")
+      failure.getMessage should include("Register a mapper or use Transformation.identity")
     }
 
     "fallback if no transformer exist for event" in {
