@@ -22,7 +22,9 @@ import pekko.annotation.InternalApi
 import pekko.grpc.GrpcServiceException
 import pekko.grpc.scaladsl.Metadata
 import pekko.persistence.query.NoOffset
+import pekko.persistence.query.{ Offset => QueryOffset }
 import pekko.persistence.query.TimestampOffset
+import pekko.persistence.query.scaladsl.ReadJournal
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.query.typed.scaladsl.CurrentEventsByPersistenceIdTypedQuery
 import pekko.persistence.query.typed.scaladsl.EventTimestampQuery
@@ -64,6 +66,25 @@ import scala.util.Success
   val log: Logger =
     LoggerFactory.getLogger(classOf[EventProducerServiceImpl])
   private val futureDone = Future.successful(Done)
+
+  final case class StreamQueries(
+      journal: ReadJournal,
+      eventsBySlices: (Int, Int, QueryOffset) => Source[EventEnvelope[Any], NotUsed],
+      replay: (String, Long) => Source[EventEnvelope[Any], NotUsed])
+
+  private def regularStreamQueries(
+      sources: Set[EventProducer.EventProducerSource],
+      live: Map[String, EventsBySliceQuery],
+      replay: Map[String, CurrentEventsByPersistenceIdTypedQuery]): Map[String, StreamQueries] =
+    sources.iterator.flatMap { source =>
+      val id = source.streamId
+      live.get(id).map { q =>
+        id -> StreamQueries(
+          q,
+          (min, max, offset) => q.eventsBySlices[Any](source.entityType, min, max, offset),
+          (pid, from) => replay(id).currentEventsByPersistenceIdTyped[Any](pid, from, Long.MaxValue))
+      }
+    }.toMap
 }
 
 /**
@@ -71,13 +92,25 @@ import scala.util.Success
  */
 @InternalApi private[pekko] class EventProducerServiceImpl(
     system: ActorSystem[?],
-    eventsBySlicesQueriesPerStreamId: Map[String, EventsBySliceQuery],
-    currentEventsByPersistenceIdQueriesPerStreamId: Map[String, CurrentEventsByPersistenceIdTypedQuery],
+    queriesPerStreamId: Map[String, EventProducerServiceImpl.StreamQueries],
     sources: Set[EventProducer.EventProducerSource],
     interceptor: Option[EventProducerInterceptor])
     extends EventProducerServicePowerApi {
   import EventProducerServiceImpl._
   import system.executionContext
+
+  def this(
+      system: ActorSystem[?],
+      eventsBySlicesQueriesPerStreamId: Map[String, EventsBySliceQuery],
+      currentEventsByPersistenceIdQueriesPerStreamId: Map[String, CurrentEventsByPersistenceIdTypedQuery],
+      sources: Set[EventProducer.EventProducerSource],
+      interceptor: Option[EventProducerInterceptor]) =
+    this(
+      system,
+      EventProducerServiceImpl.regularStreamQueries(
+        sources, eventsBySlicesQueriesPerStreamId, currentEventsByPersistenceIdQueriesPerStreamId),
+      sources,
+      interceptor)
 
   require(
     sources.nonEmpty,
@@ -85,7 +118,7 @@ import scala.util.Success
   sources.foreach { s =>
     require(s.streamId.nonEmpty, s"EventProducerSource for [${s.entityType}] contains empty stream id, not allowed")
     require(
-      eventsBySlicesQueriesPerStreamId.contains(s.streamId),
+      queriesPerStreamId.contains(s.streamId),
       s"No events by slices query defined for stream id [${s.streamId}]")
   }
 
@@ -157,9 +190,8 @@ import scala.util.Success
           case _                  => offset
         })
 
-      val events: Source[EventEnvelope[Any], NotUsed] =
-        eventsBySlicesQueriesPerStreamId(init.streamId)
-          .eventsBySlices[Any](producerSource.entityType, init.sliceMin, init.sliceMax, offset)
+      val queries = queriesPerStreamId(init.streamId)
+      val events = queries.eventsBySlices(init.sliceMin, init.sliceMax, offset)
 
       val eventsFlow: Flow[StreamIn, EventEnvelope[Any], NotUsed] =
         BidiFlow
@@ -169,7 +201,7 @@ import scala.util.Success
               producerSource.entityType,
               init.sliceMin to init.sliceMax,
               init.filter,
-              currentEventsByPersistenceIdQueriesPerStreamId(init.streamId),
+              queries.replay,
               producerFilter = producerSource.producerFilter,
               replayParallelism = producerSource.settings.replayParallelism))
           .join(Flow.fromSinkAndSource(Sink.ignore, events))
@@ -267,7 +299,7 @@ import scala.util.Success
           s"Persistence id is for a type of entity that is not available for consumption (expected type " +
           s" in persistence id for stream id [${req.streamId}] is [${producerSource.entityType}] but was [$entityTypeFromPid])"))
       }
-      eventsBySlicesQueriesPerStreamId(req.streamId) match {
+      queriesPerStreamId(req.streamId).journal match {
         case q: EventTimestampQuery =>
           import system.executionContext
           q.timestampOf(req.persistenceId, req.seqNr).map {
@@ -289,7 +321,7 @@ import scala.util.Success
         throw new GrpcServiceException(Status.INVALID_ARGUMENT.withDescription(
           s"Persistence id is for a type of entity that is not available for consumption (expected type " +
           s" in persistence id for stream id [${req.streamId}] is [${producerSource.entityType}] but was [$entityTypeFromPid])"))
-      eventsBySlicesQueriesPerStreamId(req.streamId) match {
+      queriesPerStreamId(req.streamId).journal match {
         case q: LoadEventQuery =>
           import system.executionContext
           q.loadEnvelope[Any](req.persistenceId, req.seqNr)
