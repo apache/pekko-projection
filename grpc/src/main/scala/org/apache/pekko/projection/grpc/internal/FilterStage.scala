@@ -52,7 +52,7 @@ import org.slf4j.LoggerFactory
   private val ReplicationIdSeparator = '|'
 
   object Filter {
-    val empty: Filter = Filter(Set.empty, Set.empty, Set.empty, Set.empty, Map.empty, Map.empty)
+    val empty: Filter = Filter(Set.empty, Set.empty, Set.empty, Set.empty, Map.empty, Map.empty, Map.empty)
   }
 
   final case class Filter(
@@ -61,13 +61,24 @@ import org.slf4j.LoggerFactory
       includePersistenceIds: Set[String],
       excludePersistenceIds: Set[String],
       includeRegexEntityIds: Map[String, Regex],
-      excludeRegexEntityIds: Map[String, Regex]) {
+      excludeRegexEntityIds: Map[String, Regex],
+      includeTopics: Map[String, EventEnvelope[?] => Boolean]) {
 
     def addIncludeTags(tags: Iterable[String]): Filter =
       copy(includeTags = includeTags ++ tags)
 
     def removeIncludeTags(tags: Iterable[String]): Filter =
       copy(includeTags = includeTags -- tags)
+
+    def addIncludeTopics(expressions: Iterable[String], tagPrefix: String): Filter = {
+      val added = expressions.iterator.filterNot(includeTopics.contains).map { expression =>
+        expression -> TopicFilter(expression, tagPrefix)
+      }
+      copy(includeTopics = includeTopics ++ added)
+    }
+
+    def removeIncludeTopics(expressions: Iterable[String]): Filter =
+      copy(includeTopics = includeTopics -- expressions)
 
     def addExcludeTags(tags: Iterable[String]): Filter =
       copy(excludeTags = excludeTags ++ tags)
@@ -123,7 +134,9 @@ import org.slf4j.LoggerFactory
 
       if (env.tags.intersect(excludeTags).nonEmpty || excludePersistenceIds.contains(pid) ||
         matchesExcludeRegexEntityIds) {
-        env.tags.intersect(includeTags).nonEmpty || includePersistenceIds.contains(pid) || matchesIncludeRegexEntityIds
+        env.tags.intersect(includeTags).nonEmpty || includePersistenceIds.contains(pid) ||
+        matchesIncludeRegexEntityIds ||
+        (includeTopics.nonEmpty && includeTopics.valuesIterator.exists(_(env)))
       } else {
         true
       }
@@ -146,7 +159,8 @@ import org.slf4j.LoggerFactory
     var initFilter: Iterable[FilterCriteria],
     currentEventsByPersistenceIdQuery: CurrentEventsByPersistenceIdTypedQuery,
     val producerFilter: EventEnvelope[Any] => Boolean,
-    replayParallelism: Int)
+    replayParallelism: Int,
+    topicTagPrefix: String)
     extends GraphStage[BidiShape[StreamIn, NotUsed, EventEnvelope[Any], EventEnvelope[Any]]] {
 
   private val log = LoggerFactory.getLogger(classOf[FilterStage])
@@ -242,6 +256,10 @@ import org.slf4j.LoggerFactory
                 acc.addIncludeTags(include.tags)
               case FilterCriteria.Message.RemoveIncludeTags(include) =>
                 acc.removeIncludeTags(include.tags)
+              case FilterCriteria.Message.IncludeTopics(include) =>
+                acc.addIncludeTopics(include.expressions, topicTagPrefix)
+              case FilterCriteria.Message.RemoveIncludeTopics(remove) =>
+                acc.removeIncludeTopics(remove.expressions)
               case FilterCriteria.Message.ExcludeTags(exclude) =>
                 acc.addExcludeTags(exclude.tags)
               case FilterCriteria.Message.RemoveExcludeTags(exclude) =>

@@ -104,6 +104,8 @@ message FilterCriteria {
     RemoveExcludeEntityIds remove_exclude_entity_ids = 10;
     IncludeEntityIds include_entity_ids = 11;
     RemoveIncludeEntityIds remove_include_entity_ids = 12;
+    IncludeTopics include_topics = 13;
+    RemoveIncludeTopics remove_include_topics = 14;
   }
 }
 
@@ -127,6 +129,16 @@ message IncludeTags {
 // Remove a previously added `IncludeTags`.
 message RemoveIncludeTags {
   repeated string tags = 1;
+}
+
+// Re-include excluded events whose topic tags match any expression.
+message IncludeTopics {
+  repeated string expressions = 1;
+}
+
+// Remove previously registered include expressions.
+message RemoveIncludeTopics {
+  repeated string expressions = 1;
 }
 
 // Include events for entities with the given entity ids. A matching include overrides
