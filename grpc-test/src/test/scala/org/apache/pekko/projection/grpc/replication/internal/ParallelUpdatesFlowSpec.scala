@@ -30,6 +30,7 @@ import pekko.stream.testkit.scaladsl.TestSource
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpecLike
 
+import scala.concurrent.Future
 import scala.concurrent.Promise
 
 class ParallelUpdatesFlowSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with Matchers {
@@ -90,6 +91,27 @@ class ParallelUpdatesFlowSpec extends ScalaTestWithActorTestKit with AnyWordSpec
       second.success(Done)
 
       result.futureValue shouldBe elements.map { case (_, context) => (Done, context) }
+    }
+
+    "run one update at a time across persistence ids when parallelism is one" in {
+      val started = createTestProbe[(String, Boolean)]()
+      val first = Promise[Done]()
+      val elements = List(element("a"), element("b"))
+      try {
+        val result = Source(elements)
+          .via(ParallelUpdatesFlow[AnyRef](1) { envelope =>
+            // Observe the gate at invocation, not when the probe reads the message.
+            started.ref ! (envelope.persistenceId -> first.isCompleted)
+            if (envelope.persistenceId == "a") first.future else Future.successful(Done)
+          })
+          .runWith(Sink.seq)
+
+        started.expectMessage("a" -> false)
+        started.expectNoMessage()
+        first.success(Done)
+        started.expectMessage("b" -> true)
+        result.futureValue shouldBe elements.map { case (_, context) => (Done, context) }
+      } finally first.trySuccess(Done)
     }
 
     "handle immediate complete" in {
