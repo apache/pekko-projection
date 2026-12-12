@@ -50,7 +50,9 @@ import pekko.projection.internal.AtLeastOnce
 import pekko.projection.internal.AtMostOnce
 import pekko.projection.internal.CanTriggerReplay
 import pekko.projection.internal.ExactlyOnce
+import pekko.projection.internal.GroupedCheckpoint
 import pekko.projection.internal.GroupedHandlerStrategy
+import pekko.projection.internal.GroupedHandlerWithRecovery
 import pekko.projection.internal.HandlerStrategy
 import pekko.projection.internal.InternalProjection
 import pekko.projection.internal.InternalProjectionState
@@ -368,8 +370,14 @@ private[projection] object R2dbcProjectionImpl {
       implicit
       ec: ExecutionContext,
       system: ActorSystem[?]): () => Handler[Seq[Envelope]] = { () =>
-    new AdaptedHandler(handlerFactory()) {
-      override def process(envelopes: Seq[Envelope]): Future[Done] = {
+    new AdaptedHandler(handlerFactory()) with GroupedHandlerWithRecovery[Envelope] {
+      override def process(envelopes: Seq[Envelope]): Future[Done] =
+        processWithRecovery(envelopes, (_, invoke, persist) => invoke().flatMap(_ => persist()), _ => ())
+
+      override def processWithRecovery(
+          envelopes: Seq[Envelope],
+          recoverAndPersist: (Envelope, () => Future[Done], () => Future[Done]) => Future[Done],
+          onCommitted: GroupedCheckpoint[Envelope] => Unit): Future[Done] = {
         import R2dbcOffsetStore.Validation._
         offsetStore.validateAll(envelopes).flatMap { isAcceptedEnvelopes =>
           isAcceptedEnvelopes.foreach {
@@ -393,13 +401,29 @@ private[projection] object R2dbcProjectionImpl {
             Future.sequence(acceptedEnvelopes.map(env => loadEnvelope(env, sourceProvider))).flatMap {
               loadedEnvelopes =>
                 val offsets = loadedEnvelopes.iterator.map(extractOffsetPidSeqNr(sourceProvider, _)).toVector
-                val filteredEnvelopes = loadedEnvelopes.filterNot(isFilteredEvent)
-                if (filteredEnvelopes.isEmpty) {
-                  offsetStore.saveOffsets(offsets)
-                } else {
-                  delegate.process(filteredEnvelopes).flatMap { _ =>
-                    offsetStore.saveOffsets(offsets)
+                val handledEnvelopes = loadedEnvelopes.filterNot(isFilteredEvent)
+                val persist = () => offsetStore.saveOffsets(offsets)
+                val saved =
+                  if (handledEnvelopes.isEmpty) persist()
+                  else recoverAndPersist(handledEnvelopes.head, () => delegate.process(handledEnvelopes), persist)
+
+                saved.map { done =>
+                  val foreachHandled = (report: (Int, Envelope) => Unit) => {
+                    if (handledEnvelopes.nonEmpty) {
+                      val accepted = loadedEnvelopes.iterator
+                      val inputs = isAcceptedEnvelopes.iterator
+                      var inputIndex = 0
+                      while (inputs.hasNext) {
+                        if (inputs.next()._2 == Accepted) {
+                          val loaded = accepted.next()
+                          if (!isFilteredEvent(loaded)) report(inputIndex, loaded)
+                        }
+                        inputIndex += 1
+                      }
+                    }
                   }
+                  onCommitted(GroupedCheckpoint(loadedEnvelopes.last, loadedEnvelopes.size, foreachHandled))
+                  done
                 }
             }
           }

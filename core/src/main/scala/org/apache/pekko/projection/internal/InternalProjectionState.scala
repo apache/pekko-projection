@@ -46,6 +46,26 @@ import pekko.stream.scaladsl.Flow
 import pekko.stream.scaladsl.Source
 
 /**
+ * INTERNAL API: an adapter that validates and loads a group before recovering its user handler, and owns its checkpoint.
+ */
+@InternalApi
+private[projection] trait GroupedHandlerWithRecovery[Envelope] {
+  def processWithRecovery(
+      envelopes: Seq[Envelope],
+      recoverAndPersist: (Envelope, () => Future[Done], () => Future[Done]) => Future[Done],
+      onCommitted: GroupedCheckpoint[Envelope] => Unit): Future[Done]
+}
+
+/**
+ * INTERNAL API: checkpoint progress and the handled envelopes, paired with their original input positions in order.
+ */
+@InternalApi
+private[projection] final case class GroupedCheckpoint[Envelope](
+    lastStored: Envelope,
+    storedCount: Int,
+    foreachHandled: ((Int, Envelope) => Unit) => Unit)
+
+/**
  * INTERNAL API
  */
 @InternalApi
@@ -245,6 +265,15 @@ private[projection] abstract class InternalProjectionState[Offset, Envelope](
     val handlerRecovery =
       HandlerRecoveryImpl[Offset, Envelope](projectionId, recoveryStrategy, logger, statusObserver, telemetry)
 
+    def reportOffsetProgress(envelope: Envelope, groupSize: Int): Unit = {
+      try {
+        statusObserver.offsetProgress(projectionId, envelope)
+      } catch {
+        case NonFatal(_) => // ignore
+      }
+      telemetry.onOffsetStored(groupSize)
+    }
+
     def processGrouped(
         handler: Handler[Seq[Envelope]],
         handlerRecovery: HandlerRecoveryImpl[Offset, Envelope],
@@ -258,17 +287,68 @@ private[projection] abstract class InternalProjectionState[Offset, Envelope](
           _.envelope
         }
 
-        val measured: () => Future[Done] = { () =>
-          handler.process(envelopes).map { done =>
-            partitioned.foreach { ctx =>
-              statusObserver.afterProcess(projectionId, ctx.envelope)
-              telemetry.afterProcess(ctx.externalContext)
-            }
-            done
+        def reportProcessed(): Unit =
+          partitioned.foreach { ctx =>
+            statusObserver.afterProcess(projectionId, ctx.envelope)
+            telemetry.afterProcess(ctx.externalContext)
           }
+
+        handler match {
+          // A buffered group can reach mapAsync after the earlier group drains on stop.
+          case _: GroupedHandlerWithRecovery[?] if abort.isCompleted =>
+            abort.future
+
+          case owned: GroupedHandlerWithRecovery[Envelope @unchecked] =>
+            // One decision per partitioned group, never shared between runs or retrying groups.
+            var skipped = false
+            val recoverAndPersist =
+              (representative: Envelope, invoke: () => Future[Done], persist: () => Future[Done]) => {
+                val onSkip = () => {
+                  if (abort.isCompleted) abort.future
+                  else {
+                    skipped = true
+                    persist()
+                  }
+                }
+                // Attribute error callbacks to an envelope from the user group. The logged range is the source batch.
+                val recovered =
+                  handlerRecovery.applyRecovery(representative, firstOffset, lastOffset, abort.future, invoke, onSkip)
+
+                // A successful skip already stored the checkpoint. A failed write is not a user-handler failure and
+                // must not be retried against possibly advanced in-memory state.
+                recovered.flatMap { _ =>
+                  if (skipped) recovered else persist()
+                }
+              }
+            val onCommitted = (checkpoint: GroupedCheckpoint[Envelope]) => {
+              if (!skipped) {
+                // Use original input slots for telemetry, but the loaded envelope that was delivered to the user.
+                val contexts = partitioned.iterator
+                var nextIndex = 0
+                checkpoint.foreachHandled { (inputIndex, loaded) =>
+                  while (nextIndex < inputIndex) {
+                    val _ = contexts.next()
+                    nextIndex += 1
+                  }
+                  val context = contexts.next()
+                  nextIndex += 1
+                  statusObserver.afterProcess(projectionId, loaded)
+                  telemetry.afterProcess(context.externalContext)
+                }
+              }
+              reportOffsetProgress(checkpoint.lastStored, checkpoint.storedCount)
+            }
+            owned.processWithRecovery(envelopes, recoverAndPersist, onCommitted)
+
+          case _ =>
+            val measured = () =>
+              handler.process(envelopes).map { done =>
+                reportProcessed()
+                done
+              }
+            val onSkip = () => saveOffsetsAndReport(projectionId, partitioned)
+            handlerRecovery.applyRecovery(first.envelope, firstOffset, lastOffset, abort.future, measured, onSkip)
         }
-        val onSkip = () => saveOffsetsAndReport(projectionId, partitioned)
-        handlerRecovery.applyRecovery(first.envelope, firstOffset, lastOffset, abort.future, measured, onSkip)
       }
 
       sourceProvider match {
@@ -341,21 +421,18 @@ private[projection] abstract class InternalProjectionState[Offset, Envelope](
         val groupAfterEnvelopes = grouped.afterEnvelopes.getOrElse(settings.groupAfterEnvelopes)
         val groupAfterDuration = grouped.orAfterDuration.getOrElse(settings.groupAfterDuration)
         val handler = grouped.handler()
+        val reportsStoredGroup = handler.isInstanceOf[GroupedHandlerWithRecovery[?]]
 
         source
           .groupedWithin(groupAfterEnvelopes, groupAfterDuration)
           .filterNot(_.isEmpty)
           .mapAsync(parallelism = 1) { group =>
-            val last: ProjectionContextImpl[Offset, Envelope] = group.last
-            processGrouped(handler, handlerRecovery, group)
-              .map { t =>
-                try {
-                  statusObserver.offsetProgress(projectionId, last.envelope)
-                } catch {
-                  case NonFatal(_) => // ignore
-                }
-                telemetry.onOffsetStored(group.length)
-                t
+            val processed = processGrouped(handler, handlerRecovery, group)
+            if (reportsStoredGroup) processed
+            else
+              processed.map { done =>
+                reportOffsetProgress(group.last.envelope, group.length)
+                done
               }
           }
 
