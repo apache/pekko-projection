@@ -44,10 +44,6 @@ final class EventProducerSettings private (
     val replayParallelism: Int,
     val topicTagPrefix: String) {
 
-  // Keep the constructor descriptor available to existing Java binaries.
-  private[producer] def this(queryPluginId: String, transformationParallelism: Int, replayParallelism: Int) =
-    this(queryPluginId, transformationParallelism, replayParallelism, EventProducerSettings.DefaultTopicTagPrefix)
-
   require(transformationParallelism >= 1, "Configuration property [transformation-parallelism] must be >= 1.")
   require(replayParallelism >= 1, "Configuration property [replay-parallelism] must be >= 1.")
   require(topicTagPrefix != null && topicTagPrefix.nonEmpty,
