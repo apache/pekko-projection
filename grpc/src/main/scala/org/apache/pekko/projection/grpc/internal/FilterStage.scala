@@ -39,6 +39,7 @@ import pekko.stream.Inlet
 import pekko.stream.Outlet
 import pekko.stream.scaladsl.Sink
 import pekko.stream.scaladsl.SinkQueueWithCancel
+import pekko.stream.scaladsl.Source
 import pekko.stream.stage.GraphStage
 import pekko.stream.stage.GraphStageLogic
 import pekko.stream.stage.InHandler
@@ -144,10 +145,29 @@ import org.slf4j.LoggerFactory
     entityType: String,
     sliceRange: Range,
     var initFilter: Iterable[FilterCriteria],
-    currentEventsByPersistenceIdQuery: CurrentEventsByPersistenceIdTypedQuery,
+    replaySource: (String, Long) => Source[EventEnvelope[Any], NotUsed],
     val producerFilter: EventEnvelope[Any] => Boolean,
     replayParallelism: Int)
     extends GraphStage[BidiShape[StreamIn, NotUsed, EventEnvelope[Any], EventEnvelope[Any]]] {
+
+  def this(
+      streamId: String,
+      entityType: String,
+      sliceRange: Range,
+      initFilter: Iterable[FilterCriteria],
+      currentEventsByPersistenceIdQuery: CurrentEventsByPersistenceIdTypedQuery,
+      producerFilter: EventEnvelope[Any] => Boolean,
+      replayParallelism: Int) =
+    this(
+      streamId,
+      entityType,
+      sliceRange,
+      initFilter,
+      (pid: String, from: Long) =>
+        currentEventsByPersistenceIdQuery.currentEventsByPersistenceIdTyped[Any](
+          pid, from, Long.MaxValue),
+      producerFilter,
+      replayParallelism)
 
   private val log = LoggerFactory.getLogger(classOf[FilterStage])
 
@@ -367,9 +387,7 @@ import org.slf4j.LoggerFactory
           } else if (replayInProgress.size < replayParallelism) {
             log.debugN("Stream [{}]: Starting replay of persistenceId [{}], from seqNr [{}]", logPrefix, pid, fromSeqNr)
             val queue =
-              currentEventsByPersistenceIdQuery
-                .currentEventsByPersistenceIdTyped[Any](pid, fromSeqNr, Long.MaxValue)
-                .runWith(Sink.queue())(materializer)
+              replaySource(pid, fromSeqNr).runWith(Sink.queue())(materializer)
             replayInProgress = replayInProgress.updated(pid, ReplaySession(fromSeqNr, queue))
             tryPullReplay(pid)
           } else {
