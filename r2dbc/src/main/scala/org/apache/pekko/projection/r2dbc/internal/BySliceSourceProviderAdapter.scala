@@ -27,10 +27,30 @@ import pekko.annotation.InternalApi
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.query.typed.scaladsl.EventTimestampQuery
 import pekko.persistence.query.typed.scaladsl.LoadEventQuery
+import pekko.persistence.state.javadsl.DurableStateStore
+import pekko.persistence.state.javadsl.GetObjectResult
 import pekko.projection.BySlicesSourceProvider
 import pekko.projection.javadsl
 import pekko.projection.scaladsl
 import pekko.stream.scaladsl.Source
+
+@InternalApi private[projection] object BySliceSourceProviderAdapter {
+  def apply[Offset, Envelope](
+      delegate: javadsl.SourceProvider[Offset, Envelope]): BySliceSourceProviderAdapter[Offset, Envelope] =
+    delegate match {
+      case store: DurableStateStore[?] => withDurableState(delegate, store)
+      case _                           => new BySliceSourceProviderAdapter(delegate)
+    }
+
+  private def withDurableState[Offset, Envelope, State](
+      delegate: javadsl.SourceProvider[Offset, Envelope],
+      store: DurableStateStore[State]): BySliceSourceProviderAdapter[Offset, Envelope] =
+    // Keep the optional lookup available when durable-state backtracking emits a value-less update.
+    new BySliceSourceProviderAdapter(delegate) with DurableStateStore[State] {
+      override def getObject(persistenceId: String): CompletionStage[GetObjectResult[State]] =
+        store.getObject(persistenceId)
+    }
+}
 
 /**
  * INTERNAL API: Adapter from javadsl.SourceProvider to scaladsl.SourceProvider
