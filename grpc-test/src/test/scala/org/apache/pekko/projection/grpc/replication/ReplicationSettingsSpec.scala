@@ -16,7 +16,16 @@ package org.apache.pekko.projection.grpc.replication
 import org.apache.pekko
 import pekko.actor.testkit.typed.scaladsl.ActorTestKit
 import pekko.actor.typed.ActorSystem
+import pekko.actor.typed.Behavior
 import pekko.actor.typed.scaladsl.Behaviors
+import pekko.japi.function.{ Function => JFunction }
+import pekko.persistence.query.NoOffset
+import pekko.persistence.query.typed.EventEnvelope
+import pekko.persistence.typed.ReplicaId
+import pekko.projection.grpc.producer.EventProducerSettings
+import pekko.projection.grpc.replication.javadsl.{ Replica => JReplica }
+import pekko.projection.grpc.replication.javadsl.{ ReplicatedBehaviors => JReplicatedBehaviors }
+import pekko.projection.grpc.replication.javadsl.{ Replication => JReplication }
 import pekko.projection.grpc.replication.scaladsl.ReplicationProjectionProvider
 import pekko.projection.grpc.replication.scaladsl.ReplicationSettings
 import pekko.projection.grpc.replication.javadsl.{ ReplicationSettings => JReplicationSettings }
@@ -24,6 +33,10 @@ import pekko.projection.grpc.replication.javadsl.{ ReplicationProjectionProvider
 import com.typesafe.config.ConfigFactory
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
+
+import java.time.Duration
+import java.util.Collections
+import java.util.function.Predicate
 
 import scala.concurrent.duration.DurationInt
 
@@ -144,4 +157,46 @@ class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
     }
   }
 
+  "Java gRPC Replication" should {
+    "retain the live producer predicate when adapting the producer source" in {
+      val kit = ActorTestKit(
+        "java-replication-producer-filter",
+        ConfigFactory.parseString("""
+          pekko.actor.provider = cluster
+          pekko.cluster.jmx.enabled = off
+          pekko.remote.artery.canonical.hostname = "127.0.0.1"
+          pekko.remote.artery.canonical.port = 0
+        """))
+      try {
+        val entityType = "producer-filter"
+        val settings = JReplicationSettings.create(
+          classOf[MyCommand],
+          entityType,
+          ReplicaId("local"),
+          EventProducerSettings(kit.system),
+          Collections.emptySet[JReplica](),
+          Duration.ofSeconds(1),
+          1,
+          (_, _, _, _) => throw new AssertionError("No other replicas"))
+        val behaviorFactory: JFunction[JReplicatedBehaviors[MyCommand, String, Unit], Behavior[MyCommand]] =
+          _ => Behaviors.empty[MyCommand]
+        val filter: Predicate[EventEnvelope[String]] = _.event == "include"
+        val replication = JReplication.grpcReplication(settings, filter, behaviorFactory, kit.system)
+
+        def envelope(event: String): EventEnvelope[Any] =
+          EventEnvelope(NoOffset, s"$entityType|entity", 1L, event, 0L, entityType, 0)
+        val included = envelope("include")
+        val excluded = envelope("exclude")
+        val producerSource = replication.eventProducerService
+        producerSource.producerFilter.test(included) shouldBe true
+        producerSource.producerFilter.test(excluded) shouldBe false
+        // The Java service factory converts sources back to Scala before building the stream.
+        val serviceSource = producerSource.asScala
+        serviceSource.producerFilter(included) shouldBe true
+        serviceSource.producerFilter(excluded) shouldBe false
+      } finally {
+        kit.shutdownTestKit()
+      }
+    }
+  }
 }

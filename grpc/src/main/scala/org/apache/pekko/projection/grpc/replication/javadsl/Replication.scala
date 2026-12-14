@@ -97,6 +97,8 @@ object Replication {
   /**
    * Called to bootstrap the entity on each cluster node in each of the replicas.
    *
+   * The producer predicate selects the envelopes included in the live producer stream.
+   *
    * Important: Note that this does not publish the endpoint, additional steps are needed!
    */
   def grpcReplication[Command, Event, State](
@@ -137,11 +139,13 @@ object Replication {
         scalaReplicationSettings,
         scalaProducerFilter,
         replicatedEntity)(system)
+    val scalaSource = scalaRESOG.eventProducerService
     val jEventProducerSource = new EventProducerSource(
-      scalaRESOG.eventProducerService.entityType,
-      scalaRESOG.eventProducerService.streamId,
-      scalaRESOG.eventProducerService.transformation.toJava,
-      scalaRESOG.eventProducerService.settings)
+      scalaSource.entityType,
+      scalaSource.streamId,
+      scalaSource.transformation.toJava,
+      scalaSource.settings,
+      scalaSource.producerFilter.apply)
 
     new Replication[Command] {
       override def eventProducerService: EventProducerSource = jEventProducerSource
