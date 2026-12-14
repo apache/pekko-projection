@@ -19,6 +19,7 @@ import org.apache.pekko
 import pekko.persistence.query.TimestampOffset
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.typed.PersistenceId
+import pekko.projection.grpc.consumer.ConsumerFilter
 import pekko.projection.grpc.internal.FilterStage.Filter
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpecLike
@@ -69,6 +70,23 @@ class FilterSpec extends AnyWordSpecLike with Matchers {
       filter.matches(createEnvelope("Entity|a-2")) shouldBe true
       filter.matches(createEnvelope("Entity|a-3")) shouldBe false
       filter.matches(createEnvelope("Entity|b-1")) shouldBe true
+    }
+
+    "exclude all entity ids unless an include matches" in {
+      val filter =
+        Filter.empty.addExcludeRegexEntityIds(ConsumerFilter.excludeRegexEntityIds(Seq(ConsumerFilter.excludeAll)))
+      filter.matches(createEnvelope("Entity|abc")) shouldBe false
+      filter.matches(createEnvelope("Entity|a\nb")) shouldBe false
+      filter.addIncludeTags(Set("export")).matches(createEnvelope("Entity|a\nb", Set("export"))) shouldBe true
+    }
+
+    "remove the catch-all without removing other exclusions" in {
+      val other = ConsumerFilter.ExcludeRegexEntityIds(Set("draft-.*"))
+      val combined = ConsumerFilter.mergeFilter(Seq(other), Seq(ConsumerFilter.excludeAll))
+      val remaining = ConsumerFilter.mergeFilter(combined, Seq(ConsumerFilter.removeExcludeAll))
+      val filter = Filter.empty.addExcludeRegexEntityIds(ConsumerFilter.excludeRegexEntityIds(remaining))
+      filter.matches(createEnvelope("Entity|published")) shouldBe true
+      filter.matches(createEnvelope("Entity|draft-1")) shouldBe false
     }
 
     "remove criteria" in {

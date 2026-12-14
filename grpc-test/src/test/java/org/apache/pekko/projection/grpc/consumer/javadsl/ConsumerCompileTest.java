@@ -105,6 +105,16 @@ public class ConsumerCompileTest {
         List.of(ShoppingcartApiProto.javaDescriptor()));
   }
 
+  static ConsumerFilter.UpdateFilter includeOnly(String streamId, String tag) {
+    return new ConsumerFilter.UpdateFilter(
+        streamId,
+        List.of(ConsumerFilter.excludeAll(), new ConsumerFilter.IncludeTags(Set.of(tag))));
+  }
+
+  static ConsumerFilter.UpdateFilter clearExcludeAll(String streamId) {
+    return new ConsumerFilter.UpdateFilter(streamId, List.of(ConsumerFilter.removeExcludeAll()));
+  }
+
   static void updateConsumerFilter(
       ActorSystem<?> system, Set<String> excludeTags, Set<String> includeTags) {
     String streamId =
