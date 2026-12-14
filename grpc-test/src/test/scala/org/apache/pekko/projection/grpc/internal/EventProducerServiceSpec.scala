@@ -19,9 +19,11 @@ import pekko.NotUsed
 import pekko.actor.testkit.typed.scaladsl.LogCapturing
 import pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import pekko.actor.typed.ActorSystem
+import pekko.grpc.GrpcClientSettings
 import pekko.grpc.GrpcServiceException
 import pekko.grpc.scaladsl.Metadata
 import pekko.grpc.scaladsl.MetadataBuilder
+import pekko.http.scaladsl.Http
 import pekko.persistence.Persistence
 import pekko.persistence.query.Offset
 import pekko.persistence.query.TimestampOffset
@@ -30,12 +32,16 @@ import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.query.typed.scaladsl.CurrentEventsByPersistenceIdTypedQuery
 import pekko.persistence.query.typed.scaladsl.EventsBySliceQuery
 import pekko.persistence.typed.PersistenceId
+import pekko.projection.grpc.internal.proto.EventProducerServiceClient
+import pekko.projection.grpc.internal.proto.EventProducerServicePowerApiHandler
 import pekko.projection.grpc.internal.proto.EventTimestampRequest
 import pekko.projection.grpc.internal.proto.InitReq
 import pekko.projection.grpc.internal.proto.LoadEventRequest
 import pekko.projection.grpc.internal.proto.StreamIn
 import pekko.projection.grpc.internal.proto.StreamOut
 import pekko.projection.grpc.producer.EventProducerSettings
+import pekko.projection.grpc.producer.javadsl.{ EventProducerSource => JavaEventProducerSource }
+import pekko.projection.grpc.producer.javadsl.{ Transformation => JavaTransformation }
 import pekko.projection.grpc.producer.scaladsl.EventProducer.EventProducerSource
 import pekko.projection.grpc.producer.scaladsl.EventProducer.Transformation
 import pekko.projection.grpc.producer.scaladsl.EventProducerInterceptor
@@ -159,12 +165,12 @@ class EventProducerServiceSpec
     probe
   }
 
-  private def createEnvelope(
+  private def createEnvelope[Event](
       streamId: String,
       pid: PersistenceId,
       seqNr: Long,
-      evt: String,
-      tags: Set[String] = Set.empty): EventEnvelope[String] = {
+      evt: Event,
+      tags: Set[String] = Set.empty): EventEnvelope[Event] = {
     val now = Instant.now()
     EventEnvelope(
       TimestampOffset(Instant.now, Map(pid.id -> seqNr)),
@@ -179,7 +185,109 @@ class EventProducerServiceSpec
       tags)
   }
 
+  private def streamFromProducer(source: EventProducerSource, envelopes: Seq[EventEnvelope[String]]): Seq[StreamOut] = {
+    val readJournal = new TestEventsBySliceQuery
+    val service = new EventProducerServiceImpl(
+      system,
+      Map(source.streamId -> readJournal),
+      Map(source.streamId -> notUsedCurrentEventsByPersistenceIdQuery),
+      Set(source),
+      None)
+    val binding = Http()
+      .newServerAt("127.0.0.1", 0)
+      .adaptSettings(_.withEnableHttp2(true))
+      .bind(EventProducerServicePowerApiHandler(service))
+      .futureValue
+    val client =
+      EventProducerServiceClient(GrpcClientSettings.connectToServiceAt("127.0.0.1", binding.localAddress.getPort)
+        .withTls(false))
+    try {
+      val init = StreamIn(StreamIn.Message.Init(InitReq(source.streamId, 0, 1023, offset = None)))
+      val result = client.eventsBySlices(Source.single(init).concat(Source.maybe)).runWith(Sink.seq)
+      val journalPublisher = readJournal.testPublisher(source.entityType).futureValue
+      envelopes.foreach(journalPublisher.sendNext)
+      journalPublisher.sendComplete()
+      result.futureValue
+    } finally {
+      try client.close().futureValue
+      finally binding.unbind().futureValue
+    }
+  }
+
   "EventProducerService" must {
+    "match single topic levels on the Scala producer before transforming emitted events" in {
+      val mapping = Transformation.empty.registerAsyncMapper((event: String) => {
+        if (event == "excluded")
+          Future.failed(new IllegalStateException("An excluded event reached the transformation"))
+        else
+          Future.successful(Some(event))
+      })
+      val source = EventProducerSource(entityType1, streamId1, mapping, settings)
+        .withTopicProducerFilter("site/+/temp")
+      val tagsAndEvents = Seq(
+        Set("other", "site/east/temp") -> "excluded",
+        Set("t:site/east/temp") -> "accepted",
+        Set("t:site/east/temp/") -> "excluded",
+        Set("t:site//temp") -> "accepted",
+        Set("t:site/west/humidity") -> "excluded",
+        Set("t:site/east/temp", "other") -> "accepted")
+      val envelopes = tagsAndEvents.map {
+        case (tags, event) => createEnvelope(streamId1, nextPid(entityType1), 1L, event, tags)
+      }
+
+      streamFromProducer(source, envelopes).map(_.getEvent.persistenceId) shouldBe
+      Seq(envelopes(1).persistenceId, envelopes(3).persistenceId, envelopes(5).persistenceId)
+    }
+
+    "match the topic and its descendants on the Java producer with a configured tag prefix" in {
+      val customConfig = ConfigFactory.parseString("filter.topic-tag-prefix = \"area:\"")
+        .withFallback(system.settings.config.getConfig("pekko.projection.grpc.producer"))
+      val source =
+        new JavaEventProducerSource(entityType1, streamId1, JavaTransformation.identity,
+          EventProducerSettings(customConfig))
+          .withTopicProducerFilter("shop/#")
+          .asScala
+      val tags =
+        Seq(Set("area:shop"), Set("area:shop/"), Set("area:shop/east/temp"), Set("t:shop"), Set("area:workshop"))
+      val envelopes =
+        tags.map(tag => createEnvelope(streamId1, nextPid(entityType1), 1L, "event", tag))
+
+      streamFromProducer(source, envelopes).map(_.getEvent.persistenceId) shouldBe
+      Seq(envelopes(0).persistenceId, envelopes(1).persistenceId, envelopes(2).persistenceId)
+    }
+
+    "match exact topics and allow a single multi-level wildcard to replace a producer filter" in {
+      val source = EventProducerSource(entityType1, streamId1, Transformation.identity, settings)
+        .withProducerFilter[Any](_ => false)
+      val envelopes = Seq(Set("t:site"), Set("t:site/"), Set("site/"), Set.empty[String])
+        .map(tags => createEnvelope[Any](streamId1, nextPid(entityType1), 1L, "event", tags))
+
+      envelopes.map(source.withTopicProducerFilter("site/").producerFilter) shouldBe Seq(false, true, false, false)
+      envelopes.map(source.withTopicProducerFilter("#").producerFilter) shouldBe Seq(true, true, true, true)
+      envelopes.map(source.producerFilter) shouldBe Seq(false, false, false, false)
+    }
+
+    "reject invalid wildcard levels at producer configuration time" in {
+      val source = EventProducerSource(entityType1, streamId1, Transformation.identity, settings)
+      Seq("", "+site/east", "site/+/room+", "#/site", "site/#/temp", "site/#/#").foreach { expression =>
+        intercept[IllegalArgumentException](source.withTopicProducerFilter(expression))
+      }
+    }
+
+    "default to the standard tag prefix when reading legacy standalone producer configuration" in {
+      val legacyConfig = ConfigFactory.parseString("""
+        query-plugin-id = "test-query"
+        transformation-parallelism = 1
+        filter.replay-parallelism = 3
+        """)
+      val settings = EventProducerSettings(legacyConfig)
+      val custom = settings.withTopicTagPrefix("area:")
+      settings.topicTagPrefix shouldBe "t:"
+      custom.topicTagPrefix shouldBe "area:"
+      custom.queryPluginId shouldBe "test-query"
+      intercept[IllegalArgumentException](settings.withTopicTagPrefix(""))
+    }
+
     "emit events" in {
       val initReq = InitReq(streamId1, 0, 1023, offset = None)
       val streamIn = Source
