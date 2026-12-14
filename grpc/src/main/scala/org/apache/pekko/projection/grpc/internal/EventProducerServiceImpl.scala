@@ -213,7 +213,8 @@ import scala.concurrent.Future
               init.filter,
               queries.replay,
               producerFilter = producerSource.producerFilter,
-              replayParallelism = producerSource.settings.replayParallelism))
+              replayParallelism = producerSource.settings.replayParallelism,
+              topicTagPrefix = producerSource.settings.topicTagPrefix))
           .join(Flow.fromSinkAndSource(Sink.ignore, events))
 
       val eventOriginFilter = eventOriginFilterFor(producerSource, init.replicaInfo)

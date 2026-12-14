@@ -35,6 +35,7 @@ import pekko.projection.grpc.internal.proto.FilteredEvent
 import pekko.projection.grpc.internal.proto.IncludeEntityIds
 import pekko.projection.grpc.internal.proto.IncludeRegexEntityIds
 import pekko.projection.grpc.internal.proto.IncludeTags
+import pekko.projection.grpc.internal.proto.IncludeTopics
 import pekko.projection.grpc.internal.proto.Offset
 import pekko.projection.grpc.internal.proto.PersistenceIdSeqNr
 import pekko.projection.grpc.internal.proto.RemoveExcludeEntityIds
@@ -43,6 +44,7 @@ import pekko.projection.grpc.internal.proto.RemoveExcludeTags
 import pekko.projection.grpc.internal.proto.RemoveIncludeEntityIds
 import pekko.projection.grpc.internal.proto.RemoveIncludeRegexEntityIds
 import pekko.projection.grpc.internal.proto.RemoveIncludeTags
+import pekko.projection.grpc.internal.proto.RemoveIncludeTopics
 import pekko.projection.grpc.producer.scaladsl.EventProducer.Transformation
 import com.google.protobuf.timestamp.Timestamp
 
@@ -136,6 +138,10 @@ import com.google.protobuf.timestamp.Timestamp
         FilterCriteria(FilterCriteria.Message.IncludeTags(IncludeTags(tags.toVector)))
       case ConsumerFilter.RemoveIncludeTags(tags) =>
         FilterCriteria(FilterCriteria.Message.RemoveIncludeTags(RemoveIncludeTags(tags.toVector)))
+      case ConsumerFilter.IncludeTopics(expressions) =>
+        FilterCriteria(FilterCriteria.Message.IncludeTopics(IncludeTopics(expressions.toVector)))
+      case ConsumerFilter.RemoveIncludeTopics(expressions) =>
+        FilterCriteria(FilterCriteria.Message.RemoveIncludeTopics(RemoveIncludeTopics(expressions.toVector)))
       case ConsumerFilter.IncludeEntityIds(entityOffsets) =>
         FilterCriteria(FilterCriteria.Message.IncludeEntityIds(IncludeEntityIds(entityOffsets.map {
           case ConsumerFilter.EntityIdOffset(entityId, seqNr) => EntityIdOffset(entityId, seqNr)

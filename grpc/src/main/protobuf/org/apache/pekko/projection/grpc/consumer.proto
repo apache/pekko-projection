@@ -28,6 +28,8 @@ message ConsumerFilterStoreState {
   // ORSet serialized with Akka's ReplicatedDataSerializer
   bytes exclude_entity_ids = 5;
   SeqNrMap include_entity_offsets = 6;
+  // ORSet of include expressions serialized with Pekko's ReplicatedDataSerializer.
+  bytes include_topics = 7;
 }
 
 message SeqNrMap {

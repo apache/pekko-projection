@@ -53,7 +53,7 @@ import org.slf4j.LoggerFactory
   private val ReplicationIdSeparator = '|'
 
   object Filter {
-    val empty: Filter = Filter(Set.empty, Set.empty, Set.empty, Set.empty, Map.empty, Map.empty)
+    val empty: Filter = Filter(Set.empty, Set.empty, Set.empty, Set.empty, Map.empty, Map.empty, Map.empty)
   }
 
   final case class Filter(
@@ -62,13 +62,24 @@ import org.slf4j.LoggerFactory
       includePersistenceIds: Set[String],
       excludePersistenceIds: Set[String],
       includeRegexEntityIds: Map[String, Regex],
-      excludeRegexEntityIds: Map[String, Regex]) {
+      excludeRegexEntityIds: Map[String, Regex],
+      includeTopics: Map[String, EventEnvelope[?] => Boolean]) {
 
     def addIncludeTags(tags: Iterable[String]): Filter =
       copy(includeTags = includeTags ++ tags)
 
     def removeIncludeTags(tags: Iterable[String]): Filter =
       copy(includeTags = includeTags -- tags)
+
+    def addIncludeTopics(expressions: Iterable[String], tagPrefix: String): Filter = {
+      val added = expressions.iterator.filterNot(includeTopics.contains).map { expression =>
+        expression -> TopicFilter(expression, tagPrefix)
+      }
+      copy(includeTopics = includeTopics ++ added)
+    }
+
+    def removeIncludeTopics(expressions: Iterable[String]): Filter =
+      copy(includeTopics = includeTopics -- expressions)
 
     def addExcludeTags(tags: Iterable[String]): Filter =
       copy(excludeTags = excludeTags ++ tags)
@@ -124,7 +135,9 @@ import org.slf4j.LoggerFactory
 
       if (env.tags.intersect(excludeTags).nonEmpty || excludePersistenceIds.contains(pid) ||
         matchesExcludeRegexEntityIds) {
-        env.tags.intersect(includeTags).nonEmpty || includePersistenceIds.contains(pid) || matchesIncludeRegexEntityIds
+        env.tags.intersect(includeTags).nonEmpty || includePersistenceIds.contains(pid) ||
+        matchesIncludeRegexEntityIds ||
+        (includeTopics.nonEmpty && includeTopics.valuesIterator.exists(_(env)))
       } else {
         true
       }
@@ -142,11 +155,13 @@ import org.slf4j.LoggerFactory
   }
 
   /**
+   * @param topicTagPrefix the tag prefix that marks the topics of an event
    * @param mapEntityIdsToPids translate entity ids to the persistence ids that are relevant for the stream
    */
   def updateFilter(
       filter: Filter,
       criteria: Iterable[FilterCriteria],
+      topicTagPrefix: String,
       mapEntityIdsToPids: Seq[String] => Seq[String]): Filter =
     criteria.foldLeft(filter) {
       case (acc, criteria) =>
@@ -155,6 +170,10 @@ import org.slf4j.LoggerFactory
             acc.addIncludeTags(include.tags)
           case FilterCriteria.Message.RemoveIncludeTags(include) =>
             acc.removeIncludeTags(include.tags)
+          case FilterCriteria.Message.IncludeTopics(include) =>
+            acc.addIncludeTopics(include.expressions, topicTagPrefix)
+          case FilterCriteria.Message.RemoveIncludeTopics(remove) =>
+            acc.removeIncludeTopics(remove.expressions)
           case FilterCriteria.Message.ExcludeTags(exclude) =>
             acc.addExcludeTags(exclude.tags)
           case FilterCriteria.Message.RemoveExcludeTags(exclude) =>
@@ -200,7 +219,8 @@ import org.slf4j.LoggerFactory
     var initFilter: Iterable[FilterCriteria],
     replaySource: (String, Long) => Source[EventEnvelope[Any], NotUsed],
     val producerFilter: EventEnvelope[Any] => Boolean,
-    replayParallelism: Int)
+    replayParallelism: Int,
+    topicTagPrefix: String)
     extends GraphStage[BidiShape[StreamIn, NotUsed, EventEnvelope[Any], EventEnvelope[Any]]] {
 
   def this(
@@ -210,7 +230,8 @@ import org.slf4j.LoggerFactory
       initFilter: Iterable[FilterCriteria],
       currentEventsByPersistenceIdQuery: CurrentEventsByPersistenceIdTypedQuery,
       producerFilter: EventEnvelope[Any] => Boolean,
-      replayParallelism: Int) =
+      replayParallelism: Int,
+      topicTagPrefix: String) =
     this(
       streamId,
       entityType,
@@ -220,7 +241,8 @@ import org.slf4j.LoggerFactory
         currentEventsByPersistenceIdQuery.currentEventsByPersistenceIdTyped[Any](
           pid, from, Long.MaxValue),
       producerFilter,
-      replayParallelism)
+      replayParallelism,
+      topicTagPrefix)
 
   private val log = LoggerFactory.getLogger(classOf[FilterStage])
 
@@ -308,7 +330,7 @@ import org.slf4j.LoggerFactory
       private var filter = Filter.empty
 
       private def updateFilter(criteria: Iterable[FilterCriteria]): Unit = {
-        filter = FilterStage.updateFilter(filter, criteria, mapEntityIdToPidHandledByThisStream)
+        filter = FilterStage.updateFilter(filter, criteria, topicTagPrefix, mapEntityIdToPidHandledByThisStream)
         log.trace2("Stream [{}]: updated filter to [{}}]", logPrefix, filter)
       }
 

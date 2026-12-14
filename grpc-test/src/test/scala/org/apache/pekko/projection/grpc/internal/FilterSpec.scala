@@ -72,6 +72,28 @@ class FilterSpec extends AnyWordSpecLike with Matchers {
       filter.matches(createEnvelope("Entity|b-1")) shouldBe true
     }
 
+    "update topic criteria that are sent by the consumer" in {
+      def update(filter: Filter, criteria: ConsumerFilter.FilterCriteria*): Filter =
+        FilterStage.updateFilter(
+          filter,
+          ProtobufProtocolConversions.toProtoFilterCriteria(criteria),
+          topicTagPrefix = "area:",
+          identity)
+
+      val filter = update(
+        Filter.empty,
+        ConsumerFilter.excludeAll,
+        ConsumerFilter.IncludeTopics(Set("sweden/+/stockholm", "norway/#")))
+      filter.matches(createEnvelope("Entity|a", tags = Set("area:sweden/north/stockholm"))) shouldBe true
+      filter.matches(createEnvelope("Entity|b", tags = Set("area:norway/oslo"))) shouldBe true
+      filter.matches(createEnvelope("Entity|c", tags = Set("t:norway/oslo"))) shouldBe false
+      filter.matches(createEnvelope("Entity|d")) shouldBe false
+
+      val removed = update(filter, ConsumerFilter.RemoveIncludeTopics(Set("norway/#")))
+      removed.matches(createEnvelope("Entity|a", tags = Set("area:sweden/north/stockholm"))) shouldBe true
+      removed.matches(createEnvelope("Entity|b", tags = Set("area:norway/oslo"))) shouldBe false
+    }
+
     "exclude all entity ids unless an include matches" in {
       val filter =
         Filter.empty.addExcludeRegexEntityIds(ConsumerFilter.excludeRegexEntityIds(Seq(ConsumerFilter.excludeAll)))

@@ -100,7 +100,8 @@ import scalapb.GeneratedMessage
       excludeRegexEntityIdsBytes,
       includeRegexEntityIdsBytes,
       excludeEntityIdsBytes,
-      seqNrMap)
+      seqNrMap,
+      includeTopics = orsetToBytes(state.includeTopics))
   }
 
   private def seqNrMapToProto(seqNrMap: DdataConsumerFilterStore.SeqNrMap): proto.SeqNrMap = {
@@ -123,13 +124,17 @@ import scalapb.GeneratedMessage
       case Some(protoSeqNrMap) => seqNrMapFromProto(protoSeqNrMap)
       case None                => DdataConsumerFilterStore.SeqNrMap.empty
     }
+    val includeTopics =
+      if (protoState.includeTopics.isEmpty) ORSet.empty[String] // state written before topic filters
+      else orsetFromBinary(protoState.includeTopics.toByteArray)
     DdataConsumerFilterStore.State(
       excludeTags,
       includeTags,
       excludeRegexEntityIds,
       includeRegexEntityIds,
       excludeEntityIds,
-      includeEntityOffsets)
+      includeEntityOffsets,
+      includeTopics)
   }
 
   private def seqNrMapFromProto(protoSeqNrMap: proto.SeqNrMap): DdataConsumerFilterStore.SeqNrMap = {
