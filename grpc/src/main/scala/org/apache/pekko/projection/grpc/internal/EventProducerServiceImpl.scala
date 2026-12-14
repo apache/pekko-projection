@@ -171,7 +171,8 @@ import scala.util.Success
               init.filter,
               currentEventsByPersistenceIdQueriesPerStreamId(init.streamId),
               producerFilter = producerSource.producerFilter,
-              replayParallelism = producerSource.settings.replayParallelism))
+              replayParallelism = producerSource.settings.replayParallelism,
+              topicTagPrefix = producerSource.settings.topicTagPrefix))
           .join(Flow.fromSinkAndSource(Sink.ignore, events))
 
       val eventsStreamOut: Flow[StreamIn, StreamOut, NotUsed] =

@@ -203,8 +203,14 @@ To exclude all events you can use `ExcludeRegexEntityIds` with `.*`.
 The include criteria can be a combination of:
 
 * `IncludeTags` - include events with any of the given tags
+* `IncludeTopics` - re-include excluded events whose topic tags match any of the given [topic expressions](#producer-topic-filters)
 * `IncludeRegexEntityIds` - include events for entities with entity ids matching the given regular expressions
 * `IncludeEntityIds` - include events for entities with the given entity ids
+
+`IncludeTopics` is applied with the producer's topic prefix. It overrides a matching consumer exclude,
+but it does not override a producer filter or start a replay. Without an exclude, nonmatching events still pass.
+Use `RemoveIncludeTopics` to remove expressions. Only enable topic criteria after upgrading the producers and
+all nodes sharing the consumer filter state; older versions do not apply the new criteria.
 
 The filter is updated with the @apidoc[ConsumerFilter] extension.
 

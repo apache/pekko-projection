@@ -25,15 +25,33 @@ import pekko.persistence.query.typed.EventEnvelope
 
 /** INTERNAL API */
 @InternalApi private[grpc] object TopicFilter {
-  def apply(expression: String, tagPrefix: String): EventEnvelope[Any] => Boolean = {
-    require(expression != null && expression.nonEmpty, "A topic expression must not be empty.")
+  def validate(expression: String): Unit = {
+    val _ = checkedWildcardLevels(expression)
+  }
+
+  def apply(expression: String, tagPrefix: String): EventEnvelope[?] => Boolean = {
     if (expression == "#") {
-      // A lone wildcard is also a convenient way to clear the producer filter.
+      // A lone wildcard includes events even when they do not have topic tags.
       _ => true
-    } else if (expression.indexOf('+') < 0 && expression.indexOf('#') < 0) {
-      val tag = tagPrefix + expression
-      _.tags.contains(tag)
     } else {
+      checkedWildcardLevels(expression) match {
+        case None =>
+          val tag = tagPrefix + expression
+          _.tags.contains(tag)
+        case Some(levels) =>
+          val topicStart = tagPrefix.length
+          envelope =>
+            envelope.tags.iterator.exists { tag =>
+              tag.length > topicStart && tag.startsWith(tagPrefix) && matchesLevels(levels, tag, topicStart)
+            }
+      }
+    }
+  }
+
+  private def checkedWildcardLevels(expression: String): Option[Array[String]] = {
+    require(expression != null && expression.nonEmpty, "A topic expression must not be empty.")
+    if (expression.indexOf('+') < 0 && expression.indexOf('#') < 0) None
+    else {
       // Keep empty levels, including trailing ones. They are part of the topic.
       val levels = expression.split("/", -1)
       levels.iterator.zipWithIndex.foreach {
@@ -45,11 +63,7 @@ import pekko.persistence.query.typed.EventEnvelope
             level.indexOf('#') < 0 || (level == "#" && index == levels.length - 1),
             s"Multi-level wildcard '#' must occupy the final level in topic expression [$expression].")
       }
-      val topicStart = tagPrefix.length
-      envelope =>
-        envelope.tags.iterator.exists { tag =>
-          tag.length > topicStart && tag.startsWith(tagPrefix) && matchesLevels(levels, tag, topicStart)
-        }
+      Some(levels)
     }
   }
 

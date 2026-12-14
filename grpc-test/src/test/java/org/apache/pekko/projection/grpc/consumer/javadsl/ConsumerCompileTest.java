@@ -113,7 +113,9 @@ public class ConsumerCompileTest {
     List<ConsumerFilter.FilterCriteria> criteria =
         List.of(
             new ConsumerFilter.ExcludeTags(excludeTags),
-            new ConsumerFilter.IncludeTags(includeTags));
+            new ConsumerFilter.IncludeTags(includeTags),
+            new ConsumerFilter.IncludeTopics(Set.of("shop/+/cart")),
+            new ConsumerFilter.RemoveIncludeTopics(Set.of("shop/closed/#")));
 
     ConsumerFilter.get(system).ref().tell(new ConsumerFilter.UpdateFilter(streamId, criteria));
   }

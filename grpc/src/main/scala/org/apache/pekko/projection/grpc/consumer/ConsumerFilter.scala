@@ -29,6 +29,7 @@ import pekko.annotation.ApiMayChange
 import pekko.annotation.InternalApi
 import pekko.persistence.typed.ReplicaId
 import pekko.projection.grpc.internal.ConsumerFilterRegistry
+import pekko.projection.grpc.internal.TopicFilter
 import scala.jdk.DurationConverters._
 import scala.jdk.CollectionConverters._
 import com.typesafe.config.Config
@@ -138,6 +139,32 @@ object ConsumerFilter extends ExtensionId[ConsumerFilter] {
     /** Java API */
     def this(tags: JSet[String]) =
       this(tags.asScala.toSet)
+  }
+
+  /**
+   * Include events matching any of these topic expressions, overriding a matching consumer exclude.
+   * Topics are taken from tags with the producer's configured topic prefix. Adding an expression does not trigger replay.
+   *
+   * @since 2.0.0
+   */
+  final case class IncludeTopics(expressions: Set[String]) extends FilterCriteria {
+    expressions.foreach(TopicFilter.validate)
+
+    /** Java API */
+    def this(expressions: JSet[String]) =
+      this(expressions.asScala.toSet)
+  }
+
+  /**
+   * Remove previously added topic expressions.
+   *
+   * @since 2.0.0
+   */
+  final case class RemoveIncludeTopics(expressions: Set[String]) extends RemoveCriteria {
+
+    /** Java API */
+    def this(expressions: JSet[String]) =
+      this(expressions.asScala.toSet)
   }
 
   /**
@@ -313,6 +340,8 @@ object ConsumerFilter extends ExtensionId[ConsumerFilter] {
       }.toSet
     val includeTags2 = includeTags(both).diff(removeIncludeTags)
 
+    val includeTopics2 = includedTopics(both).diff(removedTopics(both))
+
     val removeExcludeRegexEntityIds =
       both.flatMap {
         case rem: RemoveExcludeRegexEntityIds => rem.matching
@@ -345,6 +374,7 @@ object ConsumerFilter extends ExtensionId[ConsumerFilter] {
     Vector(
       if (excludeTags2.isEmpty) None else Some(ExcludeTags(excludeTags2)),
       if (includeTags2.isEmpty) None else Some(IncludeTags(includeTags2)),
+      if (includeTopics2.isEmpty) None else Some(IncludeTopics(includeTopics2)),
       if (excludeRegexEntityIds2.isEmpty) None else Some(ExcludeRegexEntityIds(excludeRegexEntityIds2)),
       if (includeRegexEntityIds2.isEmpty) None else Some(IncludeRegexEntityIds(includeRegexEntityIds2)),
       if (excludeEntityIds2.isEmpty) None else Some(ExcludeEntityIds(excludeEntityIds2)),
@@ -399,6 +429,15 @@ object ConsumerFilter extends ExtensionId[ConsumerFilter] {
     val removeIncludeTagsCriteria =
       if (includeTagsDiffAB.isEmpty) None else Some(RemoveIncludeTags(includeTagsDiffAB))
 
+    val topicsA = includedTopics(a)
+    val topicsB = includedTopics(b)
+    val addedTopicExpressions = topicsB.diff(topicsA)
+    val removedTopicExpressions = topicsA.diff(topicsB)
+    val includeTopicsCriteria =
+      if (addedTopicExpressions.isEmpty) None else Some(IncludeTopics(addedTopicExpressions))
+    val removeIncludeTopicsCriteria =
+      if (removedTopicExpressions.isEmpty) None else Some(RemoveIncludeTopics(removedTopicExpressions))
+
     val excludeRegexEntityIdsA = excludeRegexEntityIds(a)
     val excludeRegexEntityIdsB = excludeRegexEntityIds(b)
     val excludeRegexEntityIdsDiffAB = excludeRegexEntityIdsA.diff(excludeRegexEntityIdsB)
@@ -448,6 +487,8 @@ object ConsumerFilter extends ExtensionId[ConsumerFilter] {
       removeExcludeTagsCriteria,
       includeTagsCriteria,
       removeIncludeTagsCriteria,
+      includeTopicsCriteria,
+      removeIncludeTopicsCriteria,
       excludeRegexEntityIdCriteria,
       removeExcludeRegexEntityIdCriteria,
       includeRegexEntityIdCriteria,
@@ -482,6 +523,18 @@ object ConsumerFilter extends ExtensionId[ConsumerFilter] {
       case _                 => Set.empty[String]
     }.toSet
   }
+
+  private[grpc] def includedTopics(filter: Seq[FilterCriteria]): Set[String] =
+    filter.iterator.flatMap {
+      case IncludeTopics(expressions) => expressions
+      case _                          => Set.empty[String]
+    }.toSet
+
+  private[grpc] def removedTopics(filter: Seq[FilterCriteria]): Set[String] =
+    filter.iterator.flatMap {
+      case RemoveIncludeTopics(expressions) => expressions
+      case _                                => Set.empty[String]
+    }.toSet
 
   /** INTERNAL API */
   @InternalApi private[pekko] def excludeEntityIds(filter: Seq[FilterCriteria]): Set[String] = {
