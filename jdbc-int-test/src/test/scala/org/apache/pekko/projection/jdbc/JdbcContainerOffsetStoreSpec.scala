@@ -132,7 +132,10 @@ object JdbcContainerOffsetStoreSpec {
 
 }
 
-class PostgresJdbcOffsetStoreSpec extends JdbcOffsetStoreSpec(JdbcContainerOffsetStoreSpec.PostgresSpecConfig)
+class PostgresJdbcOffsetStoreSpec extends JdbcOffsetStoreSpec(JdbcContainerOffsetStoreSpec.PostgresSpecConfig) {
+
+  tableSpecificIndexTests(JdbcContainerOffsetStoreSpec.PostgresSpecConfig.schemaName)
+}
 
 class PostgresJdbcOffsetStoreLegacySchemaSpec
     extends JdbcOffsetStoreSpec(JdbcContainerOffsetStoreSpec.PostgresLegacySchemaSpecConfig) {
