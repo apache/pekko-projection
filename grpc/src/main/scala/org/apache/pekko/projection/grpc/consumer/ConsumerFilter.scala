@@ -101,10 +101,18 @@ object ConsumerFilter extends ExtensionId[ConsumerFilter] {
   // Entity ids can contain line terminators; an unqualified dot would miss them.
   private val AllEntityIds = Set("(?s).*")
 
-  /** Exclude live events for every entity unless an include criterion matches. */
+  /**
+   * Exclude live events for every entity unless an include criterion matches.
+   *
+   * @since 2.0.0
+   */
   val excludeAll: FilterCriteria = ExcludeRegexEntityIds(AllEntityIds)
 
-  /** Remove [[excludeAll]] from the current filter without clearing the other criteria. */
+  /**
+   * Remove [[excludeAll]] from the current filter without clearing the other criteria.
+   *
+   * @since 2.0.0
+   */
   val removeExcludeAll: RemoveCriteria = RemoveExcludeRegexEntityIds(AllEntityIds)
 
   /**
