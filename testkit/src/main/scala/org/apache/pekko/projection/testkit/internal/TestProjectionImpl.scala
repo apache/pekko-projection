@@ -18,6 +18,7 @@ import java.util.function.Supplier
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 import scala.concurrent.duration.FiniteDuration
+import scala.util.Try
 
 import org.apache.pekko
 import pekko.Done
@@ -38,8 +39,12 @@ import pekko.projection.scaladsl.SourceProvider
 import pekko.projection.testkit.javadsl
 import pekko.projection.testkit.scaladsl.TestOffsetStore
 import pekko.projection.testkit.scaladsl.TestProjection
+import pekko.stream.Attributes
+import pekko.stream.NeverMaterializedException
 import pekko.stream.RestartSettings
 import pekko.stream.SharedKillSwitch
+import pekko.stream.scaladsl.Flow
+import pekko.stream.scaladsl.Keep
 import pekko.stream.scaladsl.Source
 
 /**
@@ -165,10 +170,42 @@ private[projection] class TestInternalProjectionState[Offset, Envelope](
 
   override implicit val executionContext: ExecutionContext = system.executionContext
 
-  startOffset.foreach(offset => offsetStore.saveOffset(projectionId, offset))
+  // Seed the store once per projection state, not on every materialization.
+  private val initialOffsetWrite = startOffset.map(offset => offsetStore.saveOffset(projectionId, offset))
 
   override val logger: LoggingAdapter =
     Logging(system.classicSystem, classOf[TestInternalProjectionState[Offset, Envelope]])
+
+  override def mappedSource(): Source[Done, Future[Done]] =
+    initialOffsetWrite match {
+      case Some(write) if !write.value.exists(_.isSuccess) =>
+        // Construct the core stream only after the seed signal arrives, not in a Future callback
+        // that could start the handler after this stream was cancelled.
+        val afterWrite = Flow[Done]
+          .flatMapPrefixMat(1) { prefix =>
+            val next =
+              if (prefix.nonEmpty) super.mappedSource()
+              else Source.empty[Done].mapMaterializedValue(_ => Future.successful(Done))
+            Flow[Done].concatMat(next)(Keep.right)
+          }(Keep.right)
+          .addAttributes(Attributes(Attributes.NestedMaterializationCancellationPolicy.EagerCancellation))
+
+        Source
+          .future(write.map(_ => Done)(ExecutionContext.parasitic))
+          .mapError { case cause =>
+            // The core stream is not started, but report the failed startup to the observer.
+            val _ = Try(statusObserver.failed(projectionId, cause))
+            cause
+          }
+          .via(killSwitch.flow)
+          .viaMat(afterWrite)(Keep.right)
+          .watchTermination { (nested, termination) =>
+            // Once materialized, use the core completion that includes lifecycle callbacks.
+            // Before materialization, use the actual stream outcome rather than the wrapper exception.
+            nested.recover { case _: NeverMaterializedException => termination }(ExecutionContext.parasitic).flatten
+          }
+      case _ => super.mappedSource()
+    }
 
   override def readPaused(): Future[Boolean] =
     offsetStore.readManagementState(projectionId).map(_.exists(_.paused))
