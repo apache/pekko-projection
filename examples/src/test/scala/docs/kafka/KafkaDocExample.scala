@@ -135,12 +135,7 @@ object KafkaDocExample {
         }
         throughput = 1
       }
-    
-      offset-store {
-        schema = ""
-        table = "AKKA_PROJECTION_OFFSET_STORE"
-      }
-    
+
       debug.verbose-offset-store-logging = false
     }
     """)

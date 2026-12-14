@@ -86,7 +86,14 @@ Java
 
 ## Committing offset outside Kafka
 
-The `KafkaSourceProvider` described above stores the Kafka offsets in a database. The main advantage of storing the offsets in a database is that exactly-once processing semantics can be achieved if the target database operations of the projection can be run in the same transaction as the storage of the offset.
+`JdbcProjection` reads and writes offsets in the configured JDBC offset store. `KafkaSourceProvider` uses the offsets
+supplied by the projection to resume the assigned partitions. It does not itself commit those projection offsets to Kafka.
+With `JdbcProjection.exactlyOnce`, the handler's database updates and the offset write share the same transaction
+when the handler uses the supplied `JdbcSession` with auto-commit disabled.
+
+The example uses the default table names shown in the @ref:[JDBC schema](jdbc.md#schema). To keep using an existing
+custom offset table, keep its `table` setting and any explicit `schema` or `use-lowercase-schema` settings under
+`pekko.projection.jdbc.offset-store`. Changing these settings does not rename the table or move its offsets.
 
 However, there is a caveat when chosing for `exactly-once`. When the Kafka Consumer Group rebalance occurs it's possible that some messages from a revoked partitions are still in-flight and have not yet been committed to the offset store. Projections will attempt to filter out such messages, but it's not possible to guarantee it all the time.
 
