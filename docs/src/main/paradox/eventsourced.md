@@ -73,9 +73,9 @@ If your journal implements `EventsBySliceStartingFromSnapshotsQuery` but not `Ev
 `sliceRanges` and `sliceForPersistenceId` on the journal itself. In both Scala and Java, the corresponding
 `EventSourcedProvider` helpers require `EventsBySliceQuery`.
 
-This provider does not add snapshot support to the R2DBC integration. The currently used R2DBC read journal
-does not implement the snapshot query, and the projection's R2DBC offset store can reject a snapshot whose
-sequence number skips intermediate events. Use a journal and offset store that support those semantics.
+The R2DBC projection offset store accepts journal-marked snapshot envelopes whose sequence number jumps
+ahead, once paired with a read journal (such as a `pekko-persistence-r2dbc` release with snapshot-query
+support) that implements `EventsBySliceStartingFromSnapshotsQuery`.
 
 ## SourceProvider for eventsBySlices
 
