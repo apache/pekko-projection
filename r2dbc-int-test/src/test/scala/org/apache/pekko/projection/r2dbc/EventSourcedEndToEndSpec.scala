@@ -15,6 +15,7 @@ package org.apache.pekko.projection.r2dbc
 
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 import scala.concurrent.Future
 import scala.concurrent.duration._
@@ -29,6 +30,9 @@ import pekko.actor.typed.ActorSystem
 import pekko.actor.typed.Behavior
 import pekko.actor.typed.scaladsl.Behaviors
 import pekko.actor.typed.scaladsl.LoggerOps
+import pekko.persistence.query.Offset
+import pekko.persistence.query.PersistenceQuery
+import pekko.persistence.query.TimestampOffset
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.r2dbc.JournalSettings
 import pekko.persistence.r2dbc.QuerySettings
@@ -40,10 +44,13 @@ import pekko.persistence.typed.scaladsl.Effect
 import pekko.persistence.typed.scaladsl.EventSourcedBehavior
 import pekko.projection.ProjectionBehavior
 import pekko.projection.ProjectionId
+import pekko.projection.TestStatusObserver
 import pekko.projection.eventsourced.scaladsl.EventSourcedProvider
+import pekko.projection.r2dbc.internal.R2dbcOffsetStore.RejectedEnvelope
 import pekko.projection.r2dbc.scaladsl.R2dbcHandler
 import pekko.projection.r2dbc.scaladsl.R2dbcProjection
 import pekko.projection.r2dbc.scaladsl.R2dbcSession
+import pekko.projection.scaladsl.ProjectionManagement
 import pekko.serialization.SerializationExtension
 import com.typesafe.config.Config
 import com.typesafe.config.ConfigFactory
@@ -146,6 +153,14 @@ class EventSourcedEndToEndSpec
   private val projectionSettings = R2dbcProjectionSettings(system)
   private val stringSerializer = SerializationExtension(system).serializerFor(classOf[String])
   private implicit val dialect: Dialect = projectionSettings.dialect
+  private lazy val initialOffsetReadJournal =
+    PersistenceQuery(system).readJournalFor[R2dbcReadJournal](R2dbcReadJournal.Identifier)
+
+  private def stopProjection(ref: ActorRef[ProjectionBehavior.Command]): Unit = {
+    val termination = createTestProbe[Any]()
+    ref ! ProjectionBehavior.Stop
+    termination.expectTerminated(ref)
+  }
 
   override protected def beforeAll(): Unit = {
     super.beforeAll()
@@ -300,6 +315,181 @@ class EventSourcedEndToEndSpec
       assertEventsProcessed(expectedEvents, processedProbe, verifyProjectionId = true)
 
       projections.foreach(_ ! ProjectionBehavior.Stop)
+    }
+
+    "use the initial query offset only until the projection stores its first checkpoint" in {
+      val entityType = nextEntityType()
+      val archivedPid = nextPid(entityType)
+      val firstPid = nextPid(entityType)
+      val secondPid = nextPid(entityType)
+      val newPid = nextPid(entityType)
+      val sliceRange = EventSourcedProvider.sliceRanges(system, R2dbcReadJournal.Identifier, 1).head
+      val projectionId = ProjectionId(UUID.randomUUID().toString, s"${sliceRange.min}-${sliceRange.max}")
+      val processed = createTestProbe[Processed]()
+      val startsWithoutOffset = new AtomicInteger
+
+      val firstAt = TestClock.nowMicros().instant().minusSeconds(30)
+      val secondAt = firstAt.plusMillis(1)
+      val initialAt = firstAt.minusMillis(1)
+      // This control is outside the query backtracking window; the start offset is not a replay cutoff.
+      val archivedAt = initialAt.minusMillis(querySettings.backtrackingWindow.toMillis).minusSeconds(60)
+      writeEvent(archivedPid, 1L, archivedAt, "archived")
+      writeEvent(firstPid, 1L, firstAt, "first")
+      writeEvent(secondPid, 1L, secondAt, "second")
+
+      val initialOffset: Offset = TimestampOffset(initialAt, Map.empty)
+      val supplyInitialOffset = () =>
+        if (startsWithoutOffset.incrementAndGet() == 1) Future.successful(initialOffset)
+        else Future.failed(new IllegalStateException("The restart should use a stored offset"))
+
+      def startProjection(): ActorRef[ProjectionBehavior.Command] = {
+        val sourceProvider = EventSourcedProvider.eventsBySlices[String](
+          system,
+          initialOffsetReadJournal,
+          entityType,
+          sliceRange.min,
+          sliceRange.max,
+          supplyInitialOffset)
+        val projection = R2dbcProjection.exactlyOnce(
+          projectionId,
+          Some(projectionSettings),
+          sourceProvider,
+          () => new TestHandler(projectionId, processed.ref))
+        spawn(ProjectionBehavior(projection))
+      }
+
+      def nextEvent(expectedPid: String, expectedSeqNr: Long, expectedEvent: String): Unit = {
+        val envelope = processed.receiveMessage().envelope
+        (envelope.persistenceId, envelope.sequenceNr, envelope.event) shouldBe
+        ((expectedPid, expectedSeqNr, expectedEvent))
+      }
+
+      val firstRun = startProjection()
+      try {
+        nextEvent(firstPid, 1L, "first")
+        nextEvent(secondPid, 1L, "second")
+        processed.awaitAssert {
+          val storedOffset = ProjectionManagement(system).getOffset[TimestampOffset](projectionId).futureValue
+          storedOffset.map(_.timestamp) shouldBe Some(secondAt)
+          storedOffset.map(_.seen) shouldBe Some(Map(secondPid -> 1L))
+        }
+      } finally stopProjection(firstRun)
+
+      writeEvent(firstPid, 2L, secondAt.plusMillis(1), "resumed")
+      writeEvent(newPid, 1L, secondAt.plusMillis(2), "new")
+      val restarted = startProjection()
+      try {
+        nextEvent(firstPid, 2L, "resumed")
+        nextEvent(newPid, 1L, "new")
+        startsWithoutOffset.get() shouldBe 1
+      } finally stopProjection(restarted)
+    }
+
+    "process the preceding event across the initial query offset via backtracking" in {
+      val entityType = nextEntityType()
+      val pid = nextPid(entityType)
+      val archivedPid = nextPid(entityType)
+      val sliceRange = initialOffsetReadJournal.sliceRanges(1).head
+      val projectionId = ProjectionId(UUID.randomUUID().toString, s"${sliceRange.min}-${sliceRange.max}")
+      val processed = createTestProbe[Processed]()
+      val committed = createTestProbe[Done]()
+      val statuses = createTestProbe[TestStatusObserver.Status]()
+      val initialAt = TestClock.nowMicros().instant().minusSeconds(30)
+      val firstAt = initialAt.minusMillis(1L)
+      val secondAt = initialAt.plusMillis(1L)
+      val outsideBacktracking = initialAt.minusMillis(querySettings.backtrackingWindow.toMillis)
+        .minusMillis(querySettings.backtrackingBehindCurrentTime.toMillis).minusSeconds(60)
+      writeEvent(archivedPid, 1L, outsideBacktracking, "archived")
+      writeEvent(pid, 1L, firstAt, "predecessor")
+      writeEvent(pid, 2L, secondAt, "successor")
+
+      val source = EventSourcedProvider.eventsBySlices[String](
+        system,
+        initialOffsetReadJournal,
+        entityType,
+        sliceRange.min,
+        sliceRange.max,
+        () => Future.successful(TimestampOffset(initialAt, Map.empty)))
+      val projection = R2dbcProjection.exactlyOnce(
+        projectionId,
+        Some(projectionSettings),
+        source,
+        () => new TestHandler(projectionId, processed.ref))
+        .withStatusObserver(new TestStatusObserver[EventEnvelope[String]](statuses.ref) {
+          override def offsetProgress(id: ProjectionId, envelope: EventEnvelope[String]): Unit =
+            if (envelope.persistenceId == pid && envelope.sequenceNr == 2L)
+              committed.ref ! Done
+        })
+      val ref = spawn(ProjectionBehavior(projection))
+      try {
+        // Without the hint the unrelated archived event would be first. With it, backtracking can still find
+        // the same-pid predecessor, and the real handler must see the two events in sequence.
+        val first = processed.receiveMessage().envelope
+        (first.persistenceId, first.sequenceNr, first.event, first.timestamp) shouldBe
+        ((pid, 1L, "predecessor", firstAt.toEpochMilli))
+        val second = processed.receiveMessage().envelope
+        (second.persistenceId, second.sequenceNr, second.event) shouldBe ((pid, 2L, "successor"))
+        committed.expectMessage(Done)
+        processed.awaitAssert {
+          val stored = ProjectionManagement(system).getOffset[TimestampOffset](projectionId).futureValue
+          stored.map(_.timestamp) shouldBe Some(secondAt)
+          stored.map(_.seen) shouldBe Some(Map(pid -> 2L))
+        }
+      } finally stopProjection(ref)
+    }
+
+    "reject and retry an initial query offset gap outside backtracking" in {
+      val entityType = nextEntityType()
+      val pid = nextPid(entityType)
+      val sliceRange = initialOffsetReadJournal.sliceRanges(1).head
+      val projectionId = ProjectionId(UUID.randomUUID().toString, s"${sliceRange.min}-${sliceRange.max}")
+      val initialAt = TestClock.nowMicros().instant().minusSeconds(30)
+      val outsideBacktracking = initialAt.minusMillis(querySettings.backtrackingWindow.toMillis)
+        .minusMillis(querySettings.backtrackingBehindCurrentTime.toMillis).minusSeconds(60)
+      writeEvent(pid, 1L, outsideBacktracking, "retained-predecessor")
+      writeEvent(pid, 2L, initialAt.plusMillis(1L), "successor")
+      val initial = TimestampOffset(initialAt, Map.empty)
+      val attempts = createTestProbe[TimestampOffset]()
+      val failures = createTestProbe[Throwable]()
+      val statuses = createTestProbe[TestStatusObserver.Status]()
+      val handled = new AtomicInteger
+
+      val source = EventSourcedProvider.eventsBySlices[String](
+        system,
+        initialOffsetReadJournal,
+        entityType,
+        sliceRange.min,
+        sliceRange.max,
+        () => {
+          attempts.ref ! initial
+          Future.successful(initial)
+        })
+      val projection = R2dbcProjection.exactlyOnce(
+        projectionId,
+        Some(projectionSettings),
+        source,
+        () =>
+          new R2dbcHandler[EventEnvelope[String]] {
+            override def process(session: R2dbcSession, envelope: EventEnvelope[String]): Future[Done] = {
+              handled.incrementAndGet()
+              Future.successful(Done)
+            }
+          })
+        .withRestartBackoff(500.millis, 500.millis, 0.0, maxRestarts = 1)
+        .withStatusObserver(new TestStatusObserver[EventEnvelope[String]](statuses.ref) {
+          override def failed(id: ProjectionId, cause: Throwable): Unit = failures.ref ! cause
+        })
+      val ref = spawn(ProjectionBehavior(projection))
+      try {
+        // Both the original run and the retry must reject the exact gap, not silently start a new sequence.
+        for (_ <- 1 to 2) {
+          attempts.expectMessage(initial)
+          val rejected = failures.expectMessageType[RejectedEnvelope]
+          rejected.getMessage should include(s"persistenceId [$pid], seqNr [2]")
+        }
+        ProjectionManagement(system).getOffset[TimestampOffset](projectionId).futureValue shouldBe None
+      } finally stopProjection(ref)
+      handled.get() shouldBe 0
     }
 
     "accept unknown sequence number if previous is old" in {
