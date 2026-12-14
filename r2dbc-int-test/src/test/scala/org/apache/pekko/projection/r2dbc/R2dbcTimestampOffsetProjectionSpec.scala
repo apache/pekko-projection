@@ -774,6 +774,35 @@ class R2dbcTimestampOffsetProjectionSpec
       }
     }
 
+    "persist the latest sequence number for each persistence id in an async group" in {
+      val projectionId = genRandomProjectionId()
+      val firstPid = "entity|a"
+      val secondPid = "entity|b"
+      val start = TestClock.nowMicros().instant()
+      val envelopes = Vector(
+        createEnvelope(firstPid, 1, start, "a1"),
+        createEnvelope(secondPid, 1, start.plusMillis(1), "b1"),
+        createEnvelope(firstPid, 2, start.plusMillis(2), "a2"))
+      val sourceProvider = createSourceProvider(envelopes)
+      val projection = R2dbcProjection
+        .groupedWithinAsync(
+          projectionId,
+          Some(settings),
+          sourceProvider,
+          handler = () => Handler[Seq[EventEnvelope[String]]](_ => Future.successful(Done)))
+        .withGroup(envelopes.size, 1.minute)
+
+      projectionTestKit.runWithTestSink(projection) { sink =>
+        sink.request(2).expectNext(Done).expectComplete()
+      }
+
+      // A correct final offset alone would not detect a lost checkpoint for the other persistence id.
+      val reopened = createOffsetStore(projectionId, sourceProvider)
+      reopened.readOffset[TimestampOffset]().futureValue.map(_.timestamp) shouldBe Some(start.plusMillis(2))
+      reopened.storedSeqNr(firstPid) shouldBe 2L
+      reopened.storedSeqNr(secondPid) shouldBe 1L
+    }
+
     "filter duplicates for grouped async projection" in {
       val pid1 = UUID.randomUUID().toString
       val pid2 = UUID.randomUUID().toString
