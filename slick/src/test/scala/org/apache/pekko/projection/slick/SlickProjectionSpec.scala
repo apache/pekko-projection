@@ -22,6 +22,7 @@ import scala.annotation.tailrec
 import scala.concurrent.Await
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
+import scala.concurrent.Promise
 import scala.concurrent.duration._
 
 import org.apache.pekko
@@ -29,6 +30,7 @@ import pekko.Done
 import pekko.NotUsed
 import pekko.actor.testkit.typed.TestException
 import pekko.actor.testkit.typed.scaladsl.LogCapturing
+import pekko.actor.testkit.typed.scaladsl.LoggingTestKit
 import pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import pekko.actor.testkit.typed.scaladsl.TestProbe
 import pekko.actor.typed.ActorRef
@@ -1560,10 +1562,22 @@ class SlickProjectionSpec
     "pause projection" in {
       val entityId = UUID.randomUUID().toString
       val projectionId = genRandomProjectionId()
+      val handled = createTestProbe[Long]()
+      val initialWriterStopped = Promise[Done]()
+      val batchOffsets = Seq(1L, 2L, 3L, 4L, 5L, 6L)
+      val batchText = "abc|def|ghi|jkl|mno|pqr"
+      val startedPaused = LoggingTestKit.info(s"Projection [$projectionId] started in paused mode.")
 
       val eventHandler = new SlickHandler[Envelope] {
-        override def process(envelope: Envelope): slick.dbio.DBIO[Done] =
+        override def process(envelope: Envelope): slick.dbio.DBIO[Done] = {
+          handled.ref ! envelope.offset
           repository.concatToText(envelope.id, envelope.message)
+        }
+
+        override def stop(): Future[Done] = {
+          val _ = initialWriterStopped.trySuccess(Done)
+          Future.successful(Done)
+        }
       }
 
       val projection =
@@ -1579,37 +1593,55 @@ class SlickProjectionSpec
         offsetOpt shouldBe empty
       }
 
-      // not using ProjectionTestKit because want to test ProjectionManagement
-      spawn(ProjectionBehavior(projection))
+      val termination = createTestProbe[Nothing]()
+      val projectionRef = spawn(ProjectionBehavior(projection))
+      var primaryFailure: Throwable = null
 
-      val mgmt = ProjectionManagement(system)
+      try {
+        val mgmt = ProjectionManagement(system)
 
-      mgmt.isPaused(projectionId).futureValue shouldBe false
+        mgmt.isPaused(projectionId).futureValue shouldBe false
+        handled.receiveMessages(batchOffsets.size) shouldBe batchOffsets
+        eventually {
+          offsetStore.readOffset[Long](projectionId).futureValue shouldBe Some(6L)
+        }
+        repository.readValue(entityId).futureValue shouldBe batchText
 
-      eventually {
-        offsetStore.readOffset[Long](projectionId).futureValue shouldBe Some(6L)
+        startedPaused.expect {
+          mgmt.pause(projectionId).futureValue shouldBe Done
+        }
+        initialWriterStopped.future.futureValue shouldBe Done
+        mgmt.getOffset[Long](projectionId).futureValue shouldBe Some(6L)
+        startedPaused.expect {
+          mgmt.clearOffset(projectionId).futureValue shouldBe Done
+        }
+        mgmt.isPaused(projectionId).futureValue shouldBe true
+        handled.expectNoMessage()
+        mgmt.getOffset[Long](projectionId).futureValue shouldBe None
+        repository.readValue(entityId).futureValue shouldBe batchText
+
+        val resumed = mgmt.resume(projectionId)
+        resumed.futureValue shouldBe Done
+        mgmt.isPaused(projectionId).futureValue shouldBe false
+        handled.receiveMessages(batchOffsets.size) shouldBe batchOffsets
+        eventually {
+          offsetStore.readOffset[Long](projectionId).futureValue shouldBe Some(6L)
+        }
+      } catch {
+        case failure: Throwable =>
+          primaryFailure = failure
+          throw failure
+      } finally {
+        try {
+          projectionRef ! ProjectionBehavior.Stop
+          termination.expectTerminated(projectionRef)
+        } catch {
+          case cleanupFailure: Throwable if primaryFailure ne null =>
+            if (cleanupFailure ne primaryFailure) primaryFailure.addSuppressed(cleanupFailure)
+        }
       }
 
-      val concatStr1 = dbConfig.db.run(repository.findById(entityId)).futureValue.get
-      concatStr1.text shouldBe "abc|def|ghi|jkl|mno|pqr"
-
-      mgmt.pause(projectionId).futureValue shouldBe Done
-      mgmt.clearOffset(projectionId).futureValue shouldBe Done
-
-      mgmt.isPaused(projectionId).futureValue shouldBe true
-
-      Thread.sleep(500)
-      // not updated because paused
-      concatStr1.text shouldBe "abc|def|ghi|jkl|mno|pqr"
-
-      mgmt.resume(projectionId)
-
-      mgmt.isPaused(projectionId).futureValue shouldBe false
-
-      eventually {
-        val concatStr = dbConfig.db.run(repository.findById(entityId)).futureValue.get
-        concatStr.text shouldBe "abc|def|ghi|jkl|mno|pqr|abc|def|ghi|jkl|mno|pqr"
-      }
+      repository.readValue(entityId).futureValue shouldBe s"$batchText|$batchText"
     }
   }
 }
