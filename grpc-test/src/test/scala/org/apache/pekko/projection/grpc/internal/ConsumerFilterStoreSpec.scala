@@ -74,6 +74,24 @@ abstract class ConsumerFilterStoreSpec(implName: String, config: Config)
       testKit.stop(store2)
     }
 
+    "apply topic additions and removals in the same update" in {
+      val streamId = nextStreamId()
+      val replyProbe = createTestProbe[ConsumerFilter.CurrentFilter]()
+      val store = spawnStore(streamId)
+      val initial = Seq(ConsumerFilter.IncludeTopics(Set("a/#", "b/#")))
+      store ! ConsumerFilterStore.UpdateFilter(initial)
+      notifyProbe.expectMessage(ConsumerFilterRegistry.FilterUpdated(streamId, initial))
+
+      store ! ConsumerFilterStore.UpdateFilter(Seq(
+        ConsumerFilter.RemoveIncludeTopics(Set("b/#", "c/#")),
+        ConsumerFilter.IncludeTopics(Set("c/#", "d/#"))))
+      val expected = Seq(ConsumerFilter.IncludeTopics(Set("a/#", "d/#")))
+      notifyProbe.expectMessage(ConsumerFilterRegistry.FilterUpdated(streamId, expected))
+      store ! ConsumerFilterStore.GetFilter(replyProbe.ref)
+      replyProbe.expectMessage(CurrentFilter(streamId, expected))
+      testKit.stop(store)
+    }
+
     "update filter by merging with current filter" in {
       val replyProbe = createTestProbe[ConsumerFilter.CurrentFilter]()
       val streamId = nextStreamId()

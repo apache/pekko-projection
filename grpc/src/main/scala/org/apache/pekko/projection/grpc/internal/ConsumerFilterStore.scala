@@ -181,7 +181,8 @@ import org.slf4j.LoggerFactory
  */
 @InternalApi private[pekko] object DdataConsumerFilterStore {
   object State {
-    val empty: State = State(ORSet.empty, ORSet.empty, ORSet.empty, ORSet.empty, ORSet.empty, SeqNrMap.empty)
+    val empty: State =
+      State(ORSet.empty, ORSet.empty, ORSet.empty, ORSet.empty, ORSet.empty, SeqNrMap.empty, ORSet.empty)
 
   }
   final case class State(
@@ -190,7 +191,8 @@ import org.slf4j.LoggerFactory
       excludeRegexEntityIds: ORSet[String],
       includeRegexEntityIds: ORSet[String],
       excludeEntityIds: ORSet[String],
-      includeEntityOffsets: SeqNrMap)
+      includeEntityOffsets: SeqNrMap,
+      includeTopics: ORSet[String])
       extends ReplicatedData
       with RemovedNodePruning {
     type T = State
@@ -202,7 +204,8 @@ import org.slf4j.LoggerFactory
         excludeRegexEntityIds = excludeRegexEntityIds.merge(that.excludeRegexEntityIds),
         includeRegexEntityIds = includeRegexEntityIds.merge(that.includeRegexEntityIds),
         excludeEntityIds = excludeEntityIds.merge(that.excludeEntityIds),
-        includeEntityOffsets = includeEntityOffsets.merge(that.includeEntityOffsets))
+        includeEntityOffsets = includeEntityOffsets.merge(that.includeEntityOffsets),
+        includeTopics = includeTopics.merge(that.includeTopics))
 
     // FIXME implement delta crdt
 
@@ -233,6 +236,8 @@ import org.slf4j.LoggerFactory
           tags.foreach { t =>
             newIncludeTags = newIncludeTags.remove(t)
           }
+        case _: ConsumerFilter.IncludeTopics | _: ConsumerFilter.RemoveIncludeTopics =>
+        // Combined below so removals win within an update, just as in the local filter store.
         case ConsumerFilter.ExcludeRegexEntityIds(matching) =>
           matching.foreach { r =>
             newExcludeRegexEntityIds = newExcludeRegexEntityIds :+ r
@@ -267,13 +272,19 @@ import org.slf4j.LoggerFactory
           }
       }
 
+      val removeTopics = ConsumerFilter.removedTopics(filterCriteria)
+      val addTopics = ConsumerFilter.includedTopics(filterCriteria) -- removeTopics
+      val withAdditions = addTopics.foldLeft(includeTopics)((topics, expression) => topics :+ expression)
+      val newIncludeTopics = removeTopics.foldLeft(withAdditions)((topics, expression) => topics.remove(expression))
+
       State(
         excludeTags = newExcludeTags,
         includeTags = newIncludeTags,
         excludeRegexEntityIds = newExcludeRegexEntityIds,
         includeRegexEntityIds = newIncludeRegexEntityIds,
         excludeEntityIds = newExcludeEntityIds,
-        includeEntityOffsets = newIncludeEntityOffsets)
+        includeEntityOffsets = newIncludeEntityOffsets,
+        includeTopics = newIncludeTopics)
     }
 
     lazy val toFilterCriteria: Seq[ConsumerFilter.FilterCriteria] = {
@@ -282,6 +293,8 @@ import org.slf4j.LoggerFactory
         else Some(ConsumerFilter.ExcludeTags(excludeTags.elements)),
         if (includeTags.isEmpty) None
         else Some(ConsumerFilter.IncludeTags(includeTags.elements)),
+        if (includeTopics.isEmpty) None
+        else Some(ConsumerFilter.IncludeTopics(includeTopics.elements)),
         if (excludeRegexEntityIds.isEmpty) None
         else Some(ConsumerFilter.ExcludeRegexEntityIds(excludeRegexEntityIds.elements)),
         if (includeRegexEntityIds.isEmpty) None
@@ -301,6 +314,7 @@ import org.slf4j.LoggerFactory
         .union(includeRegexEntityIds.modifiedByNodes)
         .union(excludeEntityIds.modifiedByNodes)
         .union(includeEntityOffsets.modifiedByNodes)
+        .union(includeTopics.modifiedByNodes)
 
     override def needPruningFrom(removedNode: UniqueAddress): Boolean =
       excludeTags.needPruningFrom(removedNode) || includeTags.needPruningFrom(removedNode) ||
@@ -309,7 +323,8 @@ import org.slf4j.LoggerFactory
       excludeEntityIds
         .needPruningFrom(removedNode) ||
       includeEntityOffsets
-        .needPruningFrom(removedNode)
+        .needPruningFrom(removedNode) ||
+      includeTopics.needPruningFrom(removedNode)
 
     override def prune(removedNode: UniqueAddress, collapseInto: UniqueAddress): State =
       State(
@@ -318,7 +333,8 @@ import org.slf4j.LoggerFactory
         excludeRegexEntityIds.prune(removedNode, collapseInto),
         includeRegexEntityIds.prune(removedNode, collapseInto),
         excludeEntityIds.prune(removedNode, collapseInto),
-        includeEntityOffsets.prune(removedNode, collapseInto))
+        includeEntityOffsets.prune(removedNode, collapseInto),
+        includeTopics.prune(removedNode, collapseInto))
 
     override def pruningCleanup(removedNode: UniqueAddress): State =
       State(
@@ -327,7 +343,8 @@ import org.slf4j.LoggerFactory
         excludeRegexEntityIds.pruningCleanup(removedNode),
         includeRegexEntityIds.pruningCleanup(removedNode),
         excludeEntityIds.pruningCleanup(removedNode),
-        includeEntityOffsets.pruningCleanup(removedNode))
+        includeEntityOffsets.pruningCleanup(removedNode),
+        includeTopics.pruningCleanup(removedNode))
   }
 
   final case class SeqNr(nr: Long) extends ReplicatedData {

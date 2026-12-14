@@ -16,6 +16,7 @@ package org.apache.pekko.projection.grpc.producer.javadsl
 import org.apache.pekko
 import pekko.annotation.ApiMayChange
 import pekko.persistence.query.typed.EventEnvelope
+import pekko.projection.grpc.internal.TopicFilter
 import pekko.projection.grpc.producer.EventProducerSettings
 
 /**
@@ -34,6 +35,16 @@ final class EventProducerSource(
 
   def this(entityType: String, streamId: String, transformation: Transformation, settings: EventProducerSettings) =
     this(entityType, streamId, transformation, settings, producerFilter = _ => true)
+
+  /**
+   * Replace the producer filter with a topic expression against tags with the configured topic prefix.
+   * `+` matches one level, and a final `#` matches zero or more levels. A lone `#` includes all events,
+   * even if they are not tagged with a topic. Like other producer filters, this does not filter replay.
+   *
+   * @since 2.0.0
+   */
+  def withTopicProducerFilter(topicExpression: String): EventProducerSource =
+    withProducerFilter[Any](TopicFilter(topicExpression, settings.topicTagPrefix).apply)
 
   def withProducerFilter[Event](
       producerFilter: java.util.function.Predicate[EventEnvelope[Event]]): EventProducerSource =
