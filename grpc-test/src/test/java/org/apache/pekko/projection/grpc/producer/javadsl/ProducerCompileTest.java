@@ -52,9 +52,16 @@ public class ProducerCompileTest {
             .registerAsyncEnvelopeOrElseMapper(
                 envelope -> CompletableFuture.completedFuture(Optional.empty()));
 
+    java.util.function.Function<EventEnvelope<?>, Optional<Integer>> idLength =
+        envelope -> Optional.of(envelope.persistenceId().length());
+    Transformation synchronousEnvelope =
+        transformation
+            .registerEnvelopeMapper(String.class, EventEnvelope::getOptionalEvent)
+            .<Long, Number>registerEnvelopeMapper(Long.class, idLength);
+
     EventProducerSource source =
         new EventProducerSource(
-                "ShoppingCart", "cart", transformation, EventProducerSettings.apply(system))
+                "ShoppingCart", "cart", synchronousEnvelope, EventProducerSettings.apply(system))
             .withProducerFilter((EventEnvelope<Integer> env) -> env.event().doubleValue() > 0.0);
 
     Function<HttpRequest, CompletionStage<HttpResponse>> eventProducerService =
