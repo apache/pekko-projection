@@ -344,18 +344,15 @@ final class GrpcReadJournal private (
           NotUsed
         }
 
-    val initFilter = {
-      import pekko.actor.typed.scaladsl.AskPattern._
-      import scala.concurrent.duration._
-      implicit val askTimeout: Timeout = 10.seconds
-      consumerFilter.ref.ask[ConsumerFilter.CurrentFilter](ConsumerFilter.GetFilter(streamId, _))
-    }
-
     val streamIn: Source[StreamIn, NotUsed] = {
+      import scala.concurrent.duration._
+      import pekko.actor.typed.scaladsl.AskPattern._
+      implicit val askTimeout: Timeout = 10.seconds
       implicit val ec: ExecutionContext = typedSystem.executionContext
+      // A Source can be reused after the consumer filter has changed.
       Source
-        .futureSource {
-          initFilter.map { filter =>
+        .lazyFutureSource { () =>
+          consumerFilter.ref.ask[ConsumerFilter.CurrentFilter](ConsumerFilter.GetFilter(streamId, _)).map { filter =>
             val protoCriteria = toProtoFilterCriteria(filter.criteria)
             val initReq = InitReq(streamId, minSlice, maxSlice, protoOffset, protoCriteria)
 
