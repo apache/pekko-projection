@@ -49,7 +49,11 @@ final class EventProducerSettings private (
   require(topicTagPrefix != null && topicTagPrefix.nonEmpty,
     "Configuration property [topic-tag-prefix] must not be empty.")
 
-  /** The prefix identifying event tags as topics, by default `t:`. */
+  /**
+   * The prefix identifying event tags as topics, by default `t:`.
+   *
+   * @since 2.0.0
+   */
   def withTopicTagPrefix(prefix: String): EventProducerSettings =
     new EventProducerSettings(queryPluginId, transformationParallelism, replayParallelism, prefix)
 
