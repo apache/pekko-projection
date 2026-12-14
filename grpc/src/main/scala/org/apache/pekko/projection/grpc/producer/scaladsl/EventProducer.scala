@@ -75,7 +75,7 @@ object EventProducer {
       val transformation: Transformation,
       val settings: EventProducerSettings,
       val producerFilter: EventEnvelope[Any] => Boolean) {
-    require(entityType.nonEmpty, "Stream id must not be empty")
+    require(entityType.nonEmpty, "Entity type name must not be empty")
     require(streamId.nonEmpty, "Stream id must not be empty")
 
     def withProducerFilter[Event](producerFilter: EventEnvelope[Event] => Boolean): EventProducerSource =
@@ -91,10 +91,15 @@ object EventProducer {
   @ApiMayChange
   object Transformation {
 
+    /**
+     * Starting point for registering event transformations. Use `Transformation.identity` to publish events unchanged.
+     */
     val empty: Transformation = new Transformation(
       mappers = Map.empty,
       orElse = envelope =>
-        Future.failed(new IllegalArgumentException(s"Missing transformation for event [${envelope.event.getClass}]")))
+        Future.failed(new IllegalArgumentException(
+          s"Missing transformation for event [${envelope.event.getClass}]. " +
+          "Register a mapper or use Transformation.identity to publish events unchanged.")))
 
     /**
      * No transformation. Pass through each event as is.

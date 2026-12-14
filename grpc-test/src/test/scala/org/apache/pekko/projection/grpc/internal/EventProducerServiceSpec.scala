@@ -36,6 +36,8 @@ import pekko.projection.grpc.internal.proto.LoadEventRequest
 import pekko.projection.grpc.internal.proto.StreamIn
 import pekko.projection.grpc.internal.proto.StreamOut
 import pekko.projection.grpc.producer.EventProducerSettings
+import pekko.projection.grpc.producer.javadsl.{ EventProducerSource => JavaEventProducerSource }
+import pekko.projection.grpc.producer.javadsl.{ Transformation => JavaTransformation }
 import pekko.projection.grpc.producer.scaladsl.EventProducer.EventProducerSource
 import pekko.projection.grpc.producer.scaladsl.EventProducer.Transformation
 import pekko.projection.grpc.producer.scaladsl.EventProducerInterceptor
@@ -323,6 +325,24 @@ class EventProducerServiceSpec
         .failed
         .futureValue
       assertGrpcStatusDenied(timestampFailure, "nono-async")
+    }
+  }
+
+  "EventProducerSource" must {
+    "identify which source name is empty" in {
+      intercept[IllegalArgumentException] {
+        EventProducerSource("", streamId1, Transformation.identity, settings)
+      }.getMessage should include("Entity type name")
+
+      intercept[IllegalArgumentException] {
+        EventProducerSource(entityType1, "", Transformation.identity, settings)
+      }.getMessage should include("Stream id")
+    }
+
+    "report the missing entity type when adapting a Java source" in {
+      intercept[IllegalArgumentException] {
+        new JavaEventProducerSource("", streamId1, JavaTransformation.identity, settings).asScala
+      }.getMessage should include("Entity type name")
     }
   }
 
