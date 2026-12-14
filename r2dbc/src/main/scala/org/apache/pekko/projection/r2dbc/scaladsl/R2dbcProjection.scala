@@ -278,6 +278,9 @@ object R2dbcProjection {
    * It stores the offset in a relational database table using R2DBC immediately after the `handler` has processed the
    * envelopes, but that is still with at-least-once processing semantics. This means that if the projection is
    * restarted from previously stored offset the previous group of envelopes may be processed more than once.
+   *
+   * A configured handler retry reuses the same group. If handler recovery skips the group, its accepted offsets
+   * are still stored. Failures while loading envelopes or storing offsets fail the projection and are not skipped.
    */
   def groupedWithinAsync[Offset, Envelope](
       projectionId: ProjectionId,
