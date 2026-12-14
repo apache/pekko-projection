@@ -13,6 +13,8 @@
 
 package org.apache.pekko.projection.jdbc
 
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets.UTF_8
 import java.sql.Connection
 import java.sql.DriverManager
 import java.util.UUID
@@ -1266,6 +1268,29 @@ class JdbcProjectionSpec
       // completed with failure
       handlerProbe.expectMessage(handler.failedMessage)
       handlerProbe.expectNoMessage() // no duplicate stop
+    }
+
+    "stop a running projection without writing to standard output" in {
+      val entityId = UUID.randomUUID().toString
+      implicit val projectionId = genRandomProjectionId()
+
+      val projection = JdbcProjection.exactlyOnce(
+        projectionId,
+        sourceProvider = sourceProvider(entityId, complete = false),
+        jdbcSessionFactory,
+        handler = () => new ConcatHandler)
+      val running = projection.run()
+      val output = new ByteArrayOutputStream
+
+      try {
+        eventually {
+          offsetShouldBe(6L)
+        }
+      } finally {
+        Console.withOut(output)(running.stop()).futureValue shouldBe Done
+      }
+
+      output.toString(UTF_8) shouldBe empty
     }
 
     "be able to stop when retrying" in {
