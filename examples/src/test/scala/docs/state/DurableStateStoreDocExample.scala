@@ -37,10 +37,6 @@ object DurableStateStoreDocExample {
   }
 
   object IllustrateEventsBySlicesSourceProvider {
-    object R2dbcDurableStateStore {
-      val Identifier = "pekko.persistence.r2dbc.query"
-    }
-
     // #changesBySlicesSourceProvider
     import org.apache.pekko
     import pekko.persistence.query.DurableStateChange
@@ -48,10 +44,12 @@ object DurableStateStoreDocExample {
     import pekko.projection.state.scaladsl.DurableStateSourceProvider
     import pekko.projection.scaladsl.SourceProvider
 
-    // Slit the slices into 4 ranges
+    val storePluginId = "pekko.persistence.r2dbc.state"
+
+    // Split the slices into 4 ranges
     val numberOfSliceRanges: Int = 4
     val sliceRanges =
-      DurableStateSourceProvider.sliceRanges(system, R2dbcDurableStateStore.Identifier, numberOfSliceRanges)
+      DurableStateSourceProvider.sliceRanges(system, storePluginId, numberOfSliceRanges)
 
     // Example of using the first slice range
     val minSlice: Int = sliceRanges.head.min
@@ -62,7 +60,7 @@ object DurableStateStoreDocExample {
       DurableStateSourceProvider
         .changesBySlices[AccountEntity.Account](
           system,
-          R2dbcDurableStateStore.Identifier,
+          storePluginId,
           entityType,
           minSlice,
           maxSlice)

@@ -41,7 +41,7 @@ The table below shows the `pekko-projection-durable-state` direct dependencies.T
 ## SourceProvider for changesByTag
 
 A @apidoc[SourceProvider] defines the source of the envelopes that the `Projection` will process. A `SourceProvider`
-for the `changes` query can be defined with the @apidoc[DurableStateStoreProvider$] like this:
+for the `changes` query can be defined with the @apidoc[DurableStateSourceProvider$] like this:
 
 Scala
 :  @@snip [DurableStateStoreDocExample.scala](/examples/src/test/scala/docs/state/DurableStateStoreDocExample.scala) { #changesByTagSourceProvider }
@@ -61,16 +61,16 @@ by the `Projection`. See @apidoc[pekko.persistence.query.DurableStateChange] for
 ## SourceProvider for changesBySlices
 
 A @apidoc[SourceProvider] defines the source of the envelopes that the `Projection` will process. A `SourceProvider`
-for the `changesBySlices` query can be defined with the @apidoc[DurableStateStoreProvider$] like this:
+for the `changesBySlices` query can be defined with the @apidoc[DurableStateSourceProvider$] like this:
 
 Scala
 :  @@snip [DurableStateStoreDocExample.scala](/examples/src/test/scala/docs/state/DurableStateStoreDocExample.scala) { #changesBySlicesSourceProvider }
 
 Java
-:  @@snip [DurableStateStoreDocExample.java](/examples/src/test/java/jdocs/state/DurableStateStoreBySlicesDocExample.java) { #changesBySlicesSourceProvider }
+:  @@snip [DurableStateStoreBySlicesDocExample.java](/examples/src/test/java/jdocs/state/DurableStateStoreBySlicesDocExample.java) { #changesBySlicesSourceProvider }
 
-This example is using the @extref:[R2DBC plugin for Apache Pekko Persistence](pekko-persistence-r2dbc:query.html).
-You will use the same plugin that you configured for the write side. The one that is used by the `DurableStateBehavior`.
+Both calls use the ID of the @extref:[R2DBC durable state store](pekko-persistence-r2dbc:durable-state-store.html),
+not the event journal's query plugin. If the writing `DurableStateBehavior` uses a custom store, use its plugin ID instead.
 
 This source is consuming all the changes from the `Account` `DurableStateBehavior` for the given slice range. In a production application, you would need to start as many instances as the number of slice ranges. That way you consume the changes from all entities.
 
