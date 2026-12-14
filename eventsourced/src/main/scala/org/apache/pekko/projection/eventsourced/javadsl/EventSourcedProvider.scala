@@ -53,6 +53,8 @@ object EventSourcedProvider {
   /**
    * Use a snapshot-aware journal query to turn snapshots into events for this projection.
    * The query receives the stored offset, or NoOffset for a new projection.
+   *
+   * @since 2.0.0
    */
   def eventsBySlicesStartingFromSnapshots[Snapshot, Event](
       system: ActorSystem[?],
@@ -60,13 +62,20 @@ object EventSourcedProvider {
       entityType: String,
       minSlice: Int,
       maxSlice: Int,
-      transformSnapshot: Function[Snapshot, Event])
+      transformSnapshot: Function[? >: Snapshot, ? <: Event])
       : SourceProvider[Offset, pekko.persistence.query.typed.EventEnvelope[Event]] = {
     val query =
       PersistenceQuery(system).getReadJournalFor(classOf[EventsBySliceStartingFromSnapshotsQuery], readJournalPluginId)
     eventsBySlicesStartingFromSnapshots(system, query, entityType, minSlice, maxSlice, transformSnapshot)
   }
 
+  /**
+   * Use a snapshot-aware journal query to turn snapshots into events for this projection.
+   * The query receives the stored offset, or NoOffset for a new projection.
+   * The read journal is resolved from the plugin id and the given configuration.
+   *
+   * @since 2.0.0
+   */
   def eventsBySlicesStartingFromSnapshots[Snapshot, Event](
       system: ActorSystem[?],
       readJournalPluginId: String,
@@ -74,21 +83,31 @@ object EventSourcedProvider {
       entityType: String,
       minSlice: Int,
       maxSlice: Int,
-      transformSnapshot: Function[Snapshot, Event])
+      transformSnapshot: Function[? >: Snapshot, ? <: Event])
       : SourceProvider[Offset, pekko.persistence.query.typed.EventEnvelope[Event]] = {
     val query = PersistenceQuery(system).getReadJournalFor(classOf[EventsBySliceStartingFromSnapshotsQuery],
       readJournalPluginId, readJournalConfig)
     eventsBySlicesStartingFromSnapshots(system, query, entityType, minSlice, maxSlice, transformSnapshot)
   }
 
+  /**
+   * Use a snapshot-aware journal query to turn snapshots into events for this projection.
+   * The query receives the stored offset, or NoOffset for a new projection.
+   * Use this overload to supply an already resolved read journal.
+   *
+   * @since 2.0.0
+   */
   def eventsBySlicesStartingFromSnapshots[Snapshot, Event](
       system: ActorSystem[?],
       query: EventsBySliceStartingFromSnapshotsQuery,
       entityType: String,
       minSlice: Int,
       maxSlice: Int,
-      transformSnapshot: Function[Snapshot, Event])
+      transformSnapshot: Function[? >: Snapshot, ? <: Event])
       : SourceProvider[Offset, pekko.persistence.query.typed.EventEnvelope[Event]] = {
+    // The journal query takes an invariant function, so adapt the widened one.
+    val transform: Function[Snapshot, Event] = snapshot => transformSnapshot.apply(snapshot)
+
     class SnapshotProvider(override val minSlice: Int, override val maxSlice: Int)
         extends SourceProvider[Offset, pekko.persistence.query.typed.EventEnvelope[Event]]
         with BySlicesSourceProvider with SliceEnvelopeSupport[Event] {
@@ -98,7 +117,7 @@ object EventSourcedProvider {
           : CompletionStage[Source[pekko.persistence.query.typed.EventEnvelope[Event], NotUsed]] =
         offset.get().asScala.map(start =>
           query.eventsBySlicesStartingFromSnapshots(
-            entityType, minSlice, maxSlice, start.orElse(NoOffset), transformSnapshot))(system.executionContext).asJava
+            entityType, minSlice, maxSlice, start.orElse(NoOffset), transform))(system.executionContext).asJava
     }
 
     query match {

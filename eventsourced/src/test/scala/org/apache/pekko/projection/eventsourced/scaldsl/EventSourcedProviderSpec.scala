@@ -246,8 +246,8 @@ class EventSourcedProviderSpec
           override def sliceRanges(numberOfRanges: Int): java.util.List[pekko.japi.Pair[Integer, Integer]] =
             fail("unexpected range lookup")
         }
-        val provider = JProvider.eventsBySlicesStartingFromSnapshots[String, String](
-          system, query, "Cart", 1, 2, (value: String) => s"loaded:$value")
+        val load: java.util.function.Function[String, String] = value => s"loaded:$value"
+        val provider = JProvider.eventsBySlicesStartingFromSnapshots[String, String](system, query, "Cart", 1, 2, load)
 
         provider.isInstanceOf[CanTriggerReplay] shouldBe false
         val envelope = provider.source(() => CompletableFuture.completedFuture(Optional.empty[Offset]()))
@@ -256,6 +256,15 @@ class EventSourcedProviderSpec
         envelope.event shouldBe "loaded:stored"
         provider.extractOffset(envelope) shouldBe Sequence(50L)
         provider.extractCreationTime(envelope) shouldBe 9876L
+
+        // A function declared for a supertype of the snapshot and a subtype of the event is accepted.
+        val pretyped: java.util.function.Function[AnyRef, String] = value => s"pretyped:$value"
+        val widened =
+          JProvider.eventsBySlicesStartingFromSnapshots[String, CharSequence](system, query, "Cart", 1, 2, pretyped)
+        val widenedEnvelope = widened.source(() => CompletableFuture.completedFuture(Optional.empty[Offset]()))
+          .asScala.futureValue.asScala.runWith(pekko.stream.scaladsl.Sink.head).futureValue
+        calls.expectMessage(("Cart", 1, 2, NoOffset))
+        widenedEnvelope.event shouldBe "pretyped:stored"
       }
     }
 

@@ -43,6 +43,8 @@ object EventSourcedProvider {
   /**
    * Use a snapshot-aware journal query to turn snapshots into events for this projection.
    * The query receives the stored offset, or NoOffset for a new projection.
+   *
+   * @since 2.0.0
    */
   def eventsBySlicesStartingFromSnapshots[Snapshot, Event](
       system: ActorSystem[?],
@@ -57,6 +59,13 @@ object EventSourcedProvider {
       transformSnapshot)
   }
 
+  /**
+   * Use a snapshot-aware journal query to turn snapshots into events for this projection.
+   * The query receives the stored offset, or NoOffset for a new projection.
+   * The read journal is resolved from the plugin id and the given configuration.
+   *
+   * @since 2.0.0
+   */
   def eventsBySlicesStartingFromSnapshots[Snapshot, Event](
       system: ActorSystem[?],
       readJournalPluginId: String,
@@ -72,6 +81,13 @@ object EventSourcedProvider {
       transformSnapshot)
   }
 
+  /**
+   * Use a snapshot-aware journal query to turn snapshots into events for this projection.
+   * The query receives the stored offset, or NoOffset for a new projection.
+   * Use this overload to supply an already resolved read journal.
+   *
+   * @since 2.0.0
+   */
   def eventsBySlicesStartingFromSnapshots[Snapshot, Event](
       system: ActorSystem[?],
       query: EventsBySliceStartingFromSnapshotsQuery,
