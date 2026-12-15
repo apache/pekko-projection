@@ -47,7 +47,7 @@ class R2dbcOffsetStoreSpec
   private implicit val dialect: Dialect = settings.dialect
 
   private def createOffsetStore(projectionId: ProjectionId) =
-    R2dbcOffsetStore.fromConfig(projectionId, None, system, settings, r2dbcExecutor, clock)
+    R2dbcOffsetStore.fromConfig(projectionId, None, system, settings, r2dbcExecutor, clock)(databaseExecutionContext)
 
   private val table = settings.offsetTableWithSchema
 

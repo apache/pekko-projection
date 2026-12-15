@@ -203,7 +203,7 @@ class R2dbcProjectionSpec
   private val logger = LoggerFactory.getLogger(getClass)
   private val settings = R2dbcProjectionSettings(testKit.system)
   private def createOffsetStore(projectionId: ProjectionId): R2dbcOffsetStore =
-    R2dbcOffsetStore.fromConfig(projectionId, None, system, settings, r2dbcExecutor)
+    R2dbcOffsetStore.fromConfig(projectionId, None, system, settings, r2dbcExecutor)(databaseExecutionContext)
   private val projectionTestKit = ProjectionTestKit(system)
 
   override protected def beforeAll(): Unit = {

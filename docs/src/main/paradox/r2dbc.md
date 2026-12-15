@@ -69,7 +69,9 @@ separate `use-connection-factory`. The `projection_offset_store` table is not cr
 `""`. The tables are not created when the connection is configured with an H2 `url`.
 
 The database calls of the projection run on the `h2.use-dispatcher` of the connection factory, since the H2 driver
-blocks.
+blocks. That includes the `R2dbcHandler` and the methods of the `R2dbcSession`. A statement that is run in a callback of
+a previous one is run by the thread of that callback, so use the same dispatcher for the callbacks:
+@scala[the `ec` of the `R2dbcSession`, for example `session.updateOne(stmt1).flatMap(_ => session.updateOne(stmt2))(session.ec)`]@java[pass the dispatcher to the `Async` methods of the `CompletionStage`, for example `thenComposeAsync(fn, executor)`].
 
 ## Configuration
 

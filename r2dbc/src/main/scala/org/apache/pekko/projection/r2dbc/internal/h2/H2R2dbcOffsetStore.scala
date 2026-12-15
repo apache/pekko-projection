@@ -15,6 +15,8 @@ package org.apache.pekko.projection.r2dbc.internal.h2
 
 import java.time.Clock
 
+import scala.concurrent.ExecutionContext
+
 import org.apache.pekko
 import pekko.actor.typed.ActorSystem
 import pekko.annotation.InternalApi
@@ -35,8 +37,8 @@ private[projection] class H2R2dbcOffsetStore(
     system: ActorSystem[?],
     settings: R2dbcProjectionSettings,
     r2dbcExecutor: R2dbcExecutor,
-    clock: Clock = Clock.systemUTC())
-    extends R2dbcOffsetStore(projectionId, sourceProvider, system, settings, r2dbcExecutor, clock) {
+    clock: Clock = Clock.systemUTC())(ec: ExecutionContext)
+    extends R2dbcOffsetStore(projectionId, sourceProvider, system, settings, r2dbcExecutor, clock)(ec) {
 
   // H2 has no transaction_timestamp(), CURRENT_TIMESTAMP is the start of the transaction
   override lazy val timestampSql: String = "CURRENT_TIMESTAMP"

@@ -97,8 +97,9 @@ private[projection] object R2dbcProjectionImpl {
       projectionId: ProjectionId,
       sourceProvider: Option[BySlicesSourceProvider],
       settings: R2dbcProjectionSettings,
-      r2dbcExecutor: R2dbcExecutor)(implicit system: ActorSystem[?]): R2dbcOffsetStore =
-    R2dbcOffsetStore.fromConfig(projectionId, sourceProvider, system, settings, r2dbcExecutor)
+      r2dbcExecutor: R2dbcExecutor,
+      databaseExecutionContext: ExecutionContext)(implicit system: ActorSystem[?]): R2dbcOffsetStore =
+    R2dbcOffsetStore.fromConfig(projectionId, sourceProvider, system, settings, r2dbcExecutor)(databaseExecutionContext)
 
   /**
    * The connection factory of `settings.useConnectionFactory`. With the H2 dialect it creates the offset store
@@ -116,25 +117,32 @@ private[projection] object R2dbcProjectionImpl {
   }
 
   /**
-   * With the H2 dialect the database calls run on the `h2.use-dispatcher` of the connection factory, because the
-   * H2 driver blocks.
+   * Where the database calls of `settings.useConnectionFactory` run. That is the `h2.use-dispatcher` of the connection
+   * factory for the H2 driver, because it blocks. Selected by the driver and not by `settings.dialect`, because
+   * `R2dbcSession.withSession` can be used with a connection factory of another database than the projections.
+   */
+  private[projection] def databaseExecutionContext(settings: R2dbcProjectionSettings, config: Config)(
+      implicit system: ActorSystem[?]): ExecutionContext = {
+    val cfConfig = connectionFactoryConfig(settings, config)
+    if (cfConfig.getString("driver") == "h2") H2OffsetStoreTables.executionContext(system, cfConfig)
+    else system.executionContext
+  }
+
+  /**
+   * The executor runs the database calls on the [[databaseExecutionContext]].
    */
   private[projection] def createR2dbcExecutor(
       connectionFactory: ConnectionFactory,
       settings: R2dbcProjectionSettings,
       config: Config,
-      logger: Logger = log)(implicit system: ActorSystem[?]): R2dbcExecutor = {
-    val cfConfig = connectionFactoryConfig(settings, config)
-    val executionContext = settings.dialect match {
-      case Dialect.H2 => H2OffsetStoreTables.executionContext(system, cfConfig)
-      case _          => system.executionContext
-    }
+      logger: Logger = log)(implicit system: ActorSystem[?]): R2dbcExecutor =
     new R2dbcExecutor(
       connectionFactory,
       logger,
       settings.logDbCallsExceeding,
-      ConnectionFactorySettings.closeCallsExceeding(cfConfig))(executionContext, system)
-  }
+      ConnectionFactorySettings.closeCallsExceeding(connectionFactoryConfig(settings, config)))(
+      databaseExecutionContext(settings, config),
+      system)
 
   private def connectionFactoryConfig(settings: R2dbcProjectionSettings, config: Config)(
       implicit system: ActorSystem[?]): Config =

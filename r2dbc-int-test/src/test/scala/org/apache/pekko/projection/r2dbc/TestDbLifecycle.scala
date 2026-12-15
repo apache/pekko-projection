@@ -68,6 +68,10 @@ trait TestDbLifecycle extends BeforeAndAfterAll { this: Suite =>
       r2dbcProjectionSettings,
       ConfigFactory.empty())(typedSystem)
 
+  // same execution context as the offset stores of the projections
+  lazy val databaseExecutionContext: ExecutionContext =
+    R2dbcProjectionImpl.databaseExecutionContext(r2dbcProjectionSettings, ConfigFactory.empty())(typedSystem)
+
   lazy val persistenceExt: Persistence = Persistence(typedSystem)
 
   override protected def beforeAll(): Unit = {

@@ -188,14 +188,15 @@ private[projection] object R2dbcOffsetStore {
       settings: R2dbcProjectionSettings,
       r2dbcExecutor: R2dbcExecutor,
       clock: Clock = Clock.systemUTC()
-  ): R2dbcOffsetStore =
+  )(executionContext: ExecutionContext): R2dbcOffsetStore =
     settings.dialect match {
       case Dialect.Postgres | Dialect.Yugabyte =>
-        new R2dbcOffsetStore(projectionId, sourceProvider, system, settings, r2dbcExecutor, clock)
+        new R2dbcOffsetStore(projectionId, sourceProvider, system, settings, r2dbcExecutor, clock)(executionContext)
       case Dialect.MySQL =>
-        new MySQLR2dbcOffsetStore(projectionId, sourceProvider, system, settings, r2dbcExecutor, clock)
+        new MySQLR2dbcOffsetStore(projectionId, sourceProvider, system, settings, r2dbcExecutor, clock)(
+          executionContext)
       case Dialect.H2 =>
-        new H2R2dbcOffsetStore(projectionId, sourceProvider, system, settings, r2dbcExecutor, clock)
+        new H2R2dbcOffsetStore(projectionId, sourceProvider, system, settings, r2dbcExecutor, clock)(executionContext)
     }
 
   final class RejectedEnvelope(message: String) extends IllegalStateException(message)
@@ -219,6 +220,9 @@ private[projection] object R2dbcOffsetStore {
 
 /**
  * INTERNAL API
+ *
+ * @param ec where the database calls run, the same as for the `r2dbcExecutor`, so that the statements
+ *   of a transaction that are run after the first one don't leave the dispatcher of a blocking driver (H2)
  */
 @InternalApi
 private[projection] class R2dbcOffsetStore(
@@ -227,7 +231,7 @@ private[projection] class R2dbcOffsetStore(
     system: ActorSystem[?],
     settings: R2dbcProjectionSettings,
     r2dbcExecutor: R2dbcExecutor,
-    clock: Clock = Clock.systemUTC()) {
+    clock: Clock = Clock.systemUTC())(ec: ExecutionContext) {
 
   import R2dbcOffsetStore._
 
@@ -249,7 +253,7 @@ private[projection] class R2dbcOffsetStore(
   protected val offsetTable: String = settings.offsetTableWithSchema
   protected val managementTable: String = settings.managementTableWithSchema
 
-  private[projection] implicit val executionContext: ExecutionContext = system.executionContext
+  private[projection] implicit val executionContext: ExecutionContext = ec
 
   private val selectTimestampOffsetSql: String = sql"""
     SELECT projection_key, slice, persistence_id, seq_nr, timestamp_offset
@@ -335,7 +339,7 @@ private[projection] class R2dbcOffsetStore(
       settings.deleteInterval,
       settings.deleteInterval,
       () => deleteOldTimestampOffsets(),
-      system.executionContext)
+      executionContext)
 
   private def timestampOffsetBySlicesSourceProvider: BySlicesSourceProvider =
     sourceProvider match {

@@ -73,7 +73,12 @@ class H2OffsetStoreTablesSpec
   private def createOffsetStore(projectionId: ProjectionId, settings: R2dbcProjectionSettings): R2dbcOffsetStore = {
     val connectionFactory = R2dbcProjectionImpl.connectionFactory(settings, ConfigFactory.empty())
     val r2dbcExecutor = R2dbcProjectionImpl.createR2dbcExecutor(connectionFactory, settings, ConfigFactory.empty())
-    R2dbcProjectionImpl.createOffsetStore(projectionId, None, settings, r2dbcExecutor)
+    R2dbcProjectionImpl.createOffsetStore(
+      projectionId,
+      None,
+      settings,
+      r2dbcExecutor,
+      R2dbcProjectionImpl.databaseExecutionContext(settings, ConfigFactory.empty()))
   }
 
   private def tablesInSchema(schema: String): Set[String] = {
