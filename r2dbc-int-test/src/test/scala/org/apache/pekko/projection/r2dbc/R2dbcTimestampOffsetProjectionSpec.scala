@@ -53,6 +53,7 @@ import pekko.projection.internal.NoopStatusObserver
 import pekko.projection.internal.SingleHandlerStrategy
 import pekko.projection.r2dbc.internal.R2dbcOffsetStore
 import pekko.projection.r2dbc.internal.R2dbcProjectionImpl
+import pekko.projection.r2dbc.internal.h2.H2R2dbcOffsetStore
 import pekko.projection.r2dbc.internal.mysql.MySQLR2dbcOffsetStore
 import pekko.projection.r2dbc.scaladsl.R2dbcHandler
 import pekko.projection.r2dbc.scaladsl.R2dbcProjection
@@ -161,7 +162,8 @@ class R2dbcTimestampOffsetProjectionSpec
   private def createOffsetStore(
       projectionId: ProjectionId,
       sourceProvider: TestTimestampSourceProvider): R2dbcOffsetStore =
-    R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, settings, r2dbcExecutor)
+    R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, settings, r2dbcExecutor)(
+      databaseExecutionContext)
   private val projectionTestKit = ProjectionTestKit(system)
 
   override protected def beforeAll(): Unit = {
@@ -849,7 +851,8 @@ class R2dbcTimestampOffsetProjectionSpec
       val startTime = TestClock.nowMicros().instant()
       val sourceProvider = new TestSourceProviderWithInput()
       implicit val offsetStore: R2dbcOffsetStore =
-        R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, settings, r2dbcExecutor)
+        R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, settings, r2dbcExecutor)(
+          databaseExecutionContext)
 
       val result1 = new StringBuffer()
       val result2 = new StringBuffer()
@@ -986,7 +989,8 @@ class R2dbcTimestampOffsetProjectionSpec
       val startTime = TestClock.nowMicros().instant()
       val sourceProvider = new TestSourceProviderWithInput()
       implicit val offsetStore: R2dbcOffsetStore =
-        R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, settings, r2dbcExecutor)
+        R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, settings, r2dbcExecutor)(
+          databaseExecutionContext)
 
       val projectionRef = spawn(
         ProjectionBehavior(
@@ -1190,7 +1194,8 @@ class R2dbcTimestampOffsetProjectionSpec
       val startTime = TestClock.nowMicros().instant()
       val sourceProvider = new TestSourceProviderWithInput()
       implicit val offsetStore: R2dbcOffsetStore =
-        R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, settings, r2dbcExecutor)
+        R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, settings, r2dbcExecutor)(
+          databaseExecutionContext)
 
       val result1 = new StringBuffer()
       val result2 = new StringBuffer()
@@ -1332,7 +1337,8 @@ class R2dbcTimestampOffsetProjectionSpec
       val startTime = TestClock.nowMicros().instant()
       val sourceProvider = new TestSourceProviderWithInput()
       implicit val offsetStore: R2dbcOffsetStore =
-        R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, settings, r2dbcExecutor)
+        R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, settings, r2dbcExecutor)(
+          databaseExecutionContext)
 
       val flowHandler =
         FlowWithContext[EventEnvelope[String], ProjectionContext]
@@ -1495,14 +1501,24 @@ class R2dbcTimestampOffsetProjectionSpec
       // same dialect selection as R2dbcOffsetStore.fromConfig
       settings.dialect match {
         case Dialect.Postgres | Dialect.Yugabyte =>
-          new R2dbcOffsetStore(projectionId, Some(sourceProvider), system, spySettings, r2dbcExecutor) {
+          new R2dbcOffsetStore(projectionId, Some(sourceProvider), system, spySettings, r2dbcExecutor)(
+            databaseExecutionContext) {
             override def deleteOldTimestampOffsets(): Future[Long] = {
               deleteCount.incrementAndGet()
               super.deleteOldTimestampOffsets()
             }
           }
         case Dialect.MySQL =>
-          new MySQLR2dbcOffsetStore(projectionId, Some(sourceProvider), system, spySettings, r2dbcExecutor) {
+          new MySQLR2dbcOffsetStore(projectionId, Some(sourceProvider), system, spySettings, r2dbcExecutor)(
+            databaseExecutionContext) {
+            override def deleteOldTimestampOffsets(): Future[Long] = {
+              deleteCount.incrementAndGet()
+              super.deleteOldTimestampOffsets()
+            }
+          }
+        case Dialect.H2 =>
+          new H2R2dbcOffsetStore(projectionId, Some(sourceProvider), system, spySettings, r2dbcExecutor)(
+            databaseExecutionContext) {
             override def deleteOldTimestampOffsets(): Future[Long] = {
               deleteCount.incrementAndGet()
               super.deleteOldTimestampOffsets()
