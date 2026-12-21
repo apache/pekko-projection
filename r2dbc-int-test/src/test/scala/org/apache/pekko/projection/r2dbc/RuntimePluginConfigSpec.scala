@@ -36,6 +36,7 @@ import pekko.actor.typed.Behavior
 import pekko.persistence.Persistence
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.r2dbc.ConnectionFactoryProvider
+import pekko.persistence.r2dbc.ConnectionFactorySettings
 import pekko.persistence.r2dbc.JournalSettings
 import pekko.persistence.r2dbc.SnapshotSettings
 import pekko.persistence.r2dbc.internal.R2dbcExecutor
@@ -157,7 +158,10 @@ class RuntimePluginConfigSpec extends ScalaTestWithActorTestKit(TestConfig.confi
         new R2dbcExecutor(
           connectionFactoryProvider,
           LoggerFactory.getLogger(getClass),
-          journalSettings.logDbCallsExceeding)(system.executionContext, system)
+          journalSettings.logDbCallsExceeding,
+          ConnectionFactorySettings.closeCallsExceeding(journalConfig.getConfig(journalSettings.useConnectionFactory)))(
+          system.executionContext,
+          system)
 
       Await.result(
         r2dbcExecutor.updateOne("beforeAll delete")(

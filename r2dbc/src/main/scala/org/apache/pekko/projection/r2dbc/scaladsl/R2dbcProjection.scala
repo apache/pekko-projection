@@ -18,7 +18,6 @@ import pekko.Done
 import pekko.actor.typed.ActorSystem
 import pekko.annotation.ApiMayChange
 import pekko.persistence.r2dbc.ConnectionFactoryProvider
-import pekko.persistence.r2dbc.internal.R2dbcExecutor
 import pekko.projection.BySlicesSourceProvider
 import pekko.projection.ProjectionContext
 import pekko.projection.ProjectionId
@@ -74,10 +73,9 @@ object R2dbcProjection {
         projectionId,
         timestampOffsetBySlicesSourceProvider(sourceProvider),
         r2dbcSettings,
-        connFactory)
-    val r2dbcExecutor = new R2dbcExecutor(connFactory, R2dbcProjectionImpl.log, r2dbcSettings.logDbCallsExceeding)(
-      system.executionContext,
-      system)
+        connFactory,
+        config)
+    val r2dbcExecutor = R2dbcProjectionImpl.createR2dbcExecutor(connFactory, r2dbcSettings, config)
 
     val adaptedHandler =
       R2dbcProjectionImpl.adaptedHandlerForExactlyOnce(sourceProvider, handler, offsetStore, r2dbcExecutor)(
@@ -134,10 +132,9 @@ object R2dbcProjection {
         projectionId,
         timestampOffsetBySlicesSourceProvider(sourceProvider),
         r2dbcSettings,
-        connFactory)
-    val r2dbcExecutor = new R2dbcExecutor(connFactory, R2dbcProjectionImpl.log, r2dbcSettings.logDbCallsExceeding)(
-      system.executionContext,
-      system)
+        connFactory,
+        config)
+    val r2dbcExecutor = R2dbcProjectionImpl.createR2dbcExecutor(connFactory, r2dbcSettings, config)
 
     val adaptedHandler =
       R2dbcProjectionImpl.adaptedHandlerForAtLeastOnce(sourceProvider, handler, offsetStore, r2dbcExecutor)(
@@ -192,7 +189,8 @@ object R2dbcProjection {
         projectionId,
         timestampOffsetBySlicesSourceProvider(sourceProvider),
         r2dbcSettings,
-        connFactory)
+        connFactory,
+        config)
 
     val adaptedHandler =
       R2dbcProjectionImpl.adaptedHandlerForAtLeastOnceAsync(sourceProvider, handler, offsetStore)(
@@ -244,10 +242,9 @@ object R2dbcProjection {
         projectionId,
         timestampOffsetBySlicesSourceProvider(sourceProvider),
         r2dbcSettings,
-        connFactory)
-    val r2dbcExecutor = new R2dbcExecutor(connFactory, R2dbcProjectionImpl.log, r2dbcSettings.logDbCallsExceeding)(
-      system.executionContext,
-      system)
+        connFactory,
+        config)
+    val r2dbcExecutor = R2dbcProjectionImpl.createR2dbcExecutor(connFactory, r2dbcSettings, config)
 
     val adaptedHandler =
       R2dbcProjectionImpl.adaptedHandlerForGrouped(sourceProvider, handler, offsetStore, r2dbcExecutor)(
@@ -303,7 +300,8 @@ object R2dbcProjection {
         projectionId,
         timestampOffsetBySlicesSourceProvider(sourceProvider),
         r2dbcSettings,
-        connFactory)
+        connFactory,
+        config)
 
     val adaptedHandler =
       R2dbcProjectionImpl.adaptedHandlerForGroupedAsync(sourceProvider, handler, offsetStore)(
@@ -367,7 +365,8 @@ object R2dbcProjection {
         projectionId,
         timestampOffsetBySlicesSourceProvider(sourceProvider),
         r2dbcSettings,
-        connFactory)
+        connFactory,
+        config)
 
     val adaptedHandler =
       R2dbcProjectionImpl.adaptedHandlerForFlow(sourceProvider, handler, offsetStore, r2dbcSettings)(system)

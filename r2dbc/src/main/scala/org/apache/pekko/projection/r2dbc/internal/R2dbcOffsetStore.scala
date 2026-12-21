@@ -193,6 +193,11 @@ private[projection] object R2dbcOffsetStore {
         new R2dbcOffsetStore(projectionId, sourceProvider, system, settings, r2dbcExecutor, clock)
       case Dialect.MySQL =>
         new MySQLR2dbcOffsetStore(projectionId, sourceProvider, system, settings, r2dbcExecutor, clock)
+      case other =>
+        // pekko-persistence-r2dbc has more dialects than there are offset stores for
+        throw new IllegalArgumentException(
+          s"Dialect [$other] is not supported by pekko-projection-r2dbc. " +
+          "Supported dialects are [postgres, yugabyte, mysql].")
     }
 
   final class RejectedEnvelope(message: String) extends IllegalStateException(message)

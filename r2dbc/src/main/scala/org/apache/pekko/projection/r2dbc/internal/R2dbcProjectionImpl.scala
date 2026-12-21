@@ -32,6 +32,7 @@ import pekko.persistence.query.DeletedDurableState
 import pekko.persistence.query.UpdatedDurableState
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.query.typed.scaladsl.LoadEventQuery
+import pekko.persistence.r2dbc.ConnectionFactorySettings
 import pekko.persistence.r2dbc.internal.R2dbcExecutor
 import pekko.persistence.state.scaladsl.DurableStateStore
 import pekko.persistence.state.scaladsl.GetObjectResult
@@ -72,6 +73,7 @@ import pekko.projection.scaladsl.SourceProvider
 import pekko.stream.RestartSettings
 import pekko.stream.scaladsl.FlowWithContext
 import pekko.stream.scaladsl.Source
+import com.typesafe.config.Config
 import io.r2dbc.spi.ConnectionFactory
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
@@ -92,10 +94,28 @@ private[projection] object R2dbcProjectionImpl {
       projectionId: ProjectionId,
       sourceProvider: Option[BySlicesSourceProvider],
       settings: R2dbcProjectionSettings,
-      connectionFactory: ConnectionFactory)(implicit system: ActorSystem[?]) = {
-    val r2dbcExecutor =
-      new R2dbcExecutor(connectionFactory, log, settings.logDbCallsExceeding)(system.executionContext, system)
+      connectionFactory: ConnectionFactory,
+      config: Config)(implicit system: ActorSystem[?]) = {
+    val r2dbcExecutor = createR2dbcExecutor(connectionFactory, settings, config)
     R2dbcOffsetStore.fromConfig(projectionId, sourceProvider, system, settings, r2dbcExecutor)
+  }
+
+  /**
+   * The `close-calls-exceeding` timeout is taken from the connection factory config that
+   * `settings.useConnectionFactory` refers to, in `config` with the system config as fallback.
+   */
+  private[projection] def createR2dbcExecutor(
+      connectionFactory: ConnectionFactory,
+      settings: R2dbcProjectionSettings,
+      config: Config,
+      logger: Logger = log)(implicit system: ActorSystem[?]): R2dbcExecutor = {
+    val connectionFactoryConfig =
+      config.withFallback(system.settings.config).getConfig(settings.useConnectionFactory)
+    new R2dbcExecutor(
+      connectionFactory,
+      logger,
+      settings.logDbCallsExceeding,
+      ConnectionFactorySettings.closeCallsExceeding(connectionFactoryConfig))(system.executionContext, system)
   }
 
   private val loadEnvelopeCounter = new AtomicLong
