@@ -98,8 +98,9 @@ object R2dbcProjectionSpec {
 
     def createTableSql(dialect: Dialect): String = {
       val quotedTable = dialect match {
-        case Dialect.MySQL => table
-        case _             => s""""$table""""
+        // H2 would make an unquoted name upper case, so it must not be quoted in one place only
+        case Dialect.MySQL | Dialect.H2 => table
+        case _                          => s""""$table""""
       }
       s"""|CREATE table IF NOT EXISTS $quotedTable (
           |  id VARCHAR(255) NOT NULL,
@@ -157,6 +158,10 @@ object R2dbcProjectionSpec {
               id = excluded.id,
               concatenated = excluded.concatenated
           """
+        case Dialect.H2 =>
+          sql"""
+            MERGE INTO $table (id, concatenated) KEY(id) VALUES (?, ?)
+          """
       }
       val stmt = session
         .createStatement(stmtSql)
@@ -198,7 +203,7 @@ class R2dbcProjectionSpec
   private val logger = LoggerFactory.getLogger(getClass)
   private val settings = R2dbcProjectionSettings(testKit.system)
   private def createOffsetStore(projectionId: ProjectionId): R2dbcOffsetStore =
-    R2dbcOffsetStore.fromConfig(projectionId, None, system, settings, r2dbcExecutor)
+    R2dbcOffsetStore.fromConfig(projectionId, None, system, settings, r2dbcExecutor)(databaseExecutionContext)
   private val projectionTestKit = ProjectionTestKit(system)
 
   override protected def beforeAll(): Unit = {
