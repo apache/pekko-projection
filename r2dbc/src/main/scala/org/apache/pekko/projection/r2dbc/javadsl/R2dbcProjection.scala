@@ -163,6 +163,8 @@ object R2dbcProjection {
    *
    * A configured handler retry reuses the same group. If handler recovery skips the group, its accepted offsets
    * are still stored. Failures while loading envelopes or storing offsets fail the projection and are not skipped.
+   * The same applies to an envelope from backtracking that is rejected because of an unexpected sequence number, when
+   * the source provider can't replay the missing events.
    */
   def groupedWithinAsync[Offset, Envelope](
       projectionId: ProjectionId,
