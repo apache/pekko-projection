@@ -370,8 +370,10 @@ class JdbcProjectionSpec
       offsetShouldBeEmpty()
       projectionTestKit.run(projectionFailing) {
         projectedValueShouldBe("e1|e2|e3|e4|e5")
+        // must be verified before the projection is stopped, because stopping it aborts the recovery
+        // of the last event, and then the offset of the skipped event isn't stored
+        offsetShouldBe(6L)
       }
-      offsetShouldBe(6L)
     }
 
     "skip failing events after retrying when using RecoveryStrategy.retryAndSkip" in {
