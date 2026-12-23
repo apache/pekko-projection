@@ -280,6 +280,8 @@ object Dependencies {
     deps ++= Seq(
       Compile.pekkoPersistenceR2dbc,
       Compile.pekkoPersistenceQuery,
+      // pekko-persistence-r2dbc brings in an older version, which would end up on the classpath of unidoc
+      Compile.pekkoPersistenceTyped,
       Compile.r2dbcSpi,
       Compile.r2dbcPool,
       Test.r2dbcPostgres,

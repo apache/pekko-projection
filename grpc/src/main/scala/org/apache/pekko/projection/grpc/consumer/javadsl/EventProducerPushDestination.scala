@@ -93,8 +93,9 @@ object EventProducerPushDestination {
   def grpcServiceHandler(
       destinations: JSet[EventProducerPushDestination],
       system: ActorSystem[?]): JapiFunction[HttpRequest, CompletionStage[HttpResponse]] = {
-    val service = new EventPusherConsumerServiceImpl(destinations.asScala.map(_.asScala).toSet, Prefer.Java)(system)
-    val handler = EventConsumerServicePowerApiHandler(service)(system)
+    implicit val sys: ActorSystem[?] = system
+    val service = new EventPusherConsumerServiceImpl(destinations.asScala.map(_.asScala).toSet, Prefer.Java)
+    val handler = EventConsumerServicePowerApiHandler(service)
     new JapiFunction[HttpRequest, CompletionStage[HttpResponse]] {
       override def apply(request: HttpRequest): CompletionStage[HttpResponse] =
         handler(request.asInstanceOf[pekko.http.scaladsl.model.HttpRequest])
