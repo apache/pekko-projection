@@ -130,6 +130,59 @@ import org.slf4j.LoggerFactory
     }
   }
 
+  /**
+   * Construct the full persistenceId from the entity id, which may include a replica id.
+   */
+  def mapEntityIdToPid(entityType: String, entityId: String): String = {
+    if (entityId.indexOf(ReplicationIdSeparator) < 0)
+      PersistenceId(entityType, entityId).id
+    else
+      ReplicationId.fromString(s"$entityType$ReplicationIdSeparator$entityId").persistenceId.id
+  }
+
+  /**
+   * @param mapEntityIdsToPids translate entity ids to the persistence ids that are relevant for the stream
+   */
+  def updateFilter(
+      filter: Filter,
+      criteria: Iterable[FilterCriteria],
+      mapEntityIdsToPids: Seq[String] => Seq[String]): Filter =
+    criteria.foldLeft(filter) {
+      case (acc, criteria) =>
+        criteria.message match {
+          case FilterCriteria.Message.IncludeTags(include) =>
+            acc.addIncludeTags(include.tags)
+          case FilterCriteria.Message.RemoveIncludeTags(include) =>
+            acc.removeIncludeTags(include.tags)
+          case FilterCriteria.Message.ExcludeTags(exclude) =>
+            acc.addExcludeTags(exclude.tags)
+          case FilterCriteria.Message.RemoveExcludeTags(exclude) =>
+            acc.removeExcludeTags(exclude.tags)
+          case FilterCriteria.Message.IncludeEntityIds(include) =>
+            val pids = mapEntityIdsToPids(include.entityIdOffset.map(_.entityId))
+            acc.addIncludePersistenceIds(pids)
+          case FilterCriteria.Message.RemoveIncludeEntityIds(include) =>
+            val pids = mapEntityIdsToPids(include.entityIds)
+            acc.removeIncludePersistenceIds(pids)
+          case FilterCriteria.Message.ExcludeEntityIds(exclude) =>
+            val pids = mapEntityIdsToPids(exclude.entityIds)
+            acc.addExcludePersistenceIds(pids)
+          case FilterCriteria.Message.RemoveExcludeEntityIds(exclude) =>
+            val pids = mapEntityIdsToPids(exclude.entityIds)
+            acc.removeExcludePersistenceIds(pids)
+          case FilterCriteria.Message.ExcludeMatchingEntityIds(excludeRegex) =>
+            acc.addExcludeRegexEntityIds(excludeRegex.matching)
+          case FilterCriteria.Message.IncludeMatchingEntityIds(includeRegex) =>
+            acc.addIncludeRegexEntityIds(includeRegex.matching)
+          case FilterCriteria.Message.RemoveExcludeMatchingEntityIds(excludeRegex) =>
+            acc.removeExcludeRegexEntityIds(excludeRegex.matching)
+          case FilterCriteria.Message.RemoveIncludeMatchingEntityIds(includeRegex) =>
+            acc.removeIncludeRegexEntityIds(includeRegex.matching)
+          case FilterCriteria.Message.Empty =>
+            acc
+        }
+    }
+
   private case class ReplayEnvelope(persistenceId: String, env: Option[EventEnvelope[Any]])
 
   private case class ReplaySession(fromSeqNr: Long, queue: SinkQueueWithCancel[EventEnvelope[Any]])
@@ -235,41 +288,7 @@ import org.slf4j.LoggerFactory
       private var filter = Filter.empty
 
       private def updateFilter(criteria: Iterable[FilterCriteria]): Unit = {
-        filter = criteria.foldLeft(filter) {
-          case (acc, criteria) =>
-            criteria.message match {
-              case FilterCriteria.Message.IncludeTags(include) =>
-                acc.addIncludeTags(include.tags)
-              case FilterCriteria.Message.RemoveIncludeTags(include) =>
-                acc.removeIncludeTags(include.tags)
-              case FilterCriteria.Message.ExcludeTags(exclude) =>
-                acc.addExcludeTags(exclude.tags)
-              case FilterCriteria.Message.RemoveExcludeTags(exclude) =>
-                acc.removeExcludeTags(exclude.tags)
-              case FilterCriteria.Message.IncludeEntityIds(include) =>
-                val pids = mapEntityIdToPidHandledByThisStream(include.entityIdOffset.map(_.entityId))
-                acc.addIncludePersistenceIds(pids)
-              case FilterCriteria.Message.RemoveIncludeEntityIds(include) =>
-                val pids = mapEntityIdToPidHandledByThisStream(include.entityIds)
-                acc.removeIncludePersistenceIds(pids)
-              case FilterCriteria.Message.ExcludeEntityIds(exclude) =>
-                val pids = mapEntityIdToPidHandledByThisStream(exclude.entityIds)
-                acc.addExcludePersistenceIds(pids)
-              case FilterCriteria.Message.RemoveExcludeEntityIds(exclude) =>
-                val pids = mapEntityIdToPidHandledByThisStream(exclude.entityIds)
-                acc.removeExcludePersistenceIds(pids)
-              case FilterCriteria.Message.ExcludeMatchingEntityIds(excludeRegex) =>
-                acc.addExcludeRegexEntityIds(excludeRegex.matching)
-              case FilterCriteria.Message.IncludeMatchingEntityIds(includeRegex) =>
-                acc.addIncludeRegexEntityIds(includeRegex.matching)
-              case FilterCriteria.Message.RemoveExcludeMatchingEntityIds(excludeRegex) =>
-                acc.removeExcludeRegexEntityIds(excludeRegex.matching)
-              case FilterCriteria.Message.RemoveIncludeMatchingEntityIds(includeRegex) =>
-                acc.removeIncludeRegexEntityIds(includeRegex.matching)
-              case FilterCriteria.Message.Empty =>
-                acc
-            }
-        }
+        filter = FilterStage.updateFilter(filter, criteria, mapEntityIdToPidHandledByThisStream)
         log.trace2("Stream [{}]: updated filter to [{}}]", logPrefix, filter)
       }
 
@@ -291,24 +310,16 @@ import org.slf4j.LoggerFactory
       }
 
       // Translate the streamId to the entityType and thereby constructing the full persistenceId.
-      private def mapEntityIdToPid(entityId: String): String = {
-        if (entityId.indexOf(ReplicationIdSeparator) < 0)
-          PersistenceId(entityType, entityId).id
-        else
-          ReplicationId.fromString(s"$entityType$ReplicationIdSeparator$entityId").persistenceId.id
-      }
-
-      // Translate the streamId to the entityType and thereby constructing the full persistenceId.
       private def mapEntityIdToPidHandledByThisStream(entityIds: Seq[String]): Seq[String] =
         entityIds
-          .map(mapEntityIdToPid)
+          .map(mapEntityIdToPid(entityType, _))
           .filter(sliceHandledByThisStream)
 
       // Translate the streamId to the entityType and thereby constructing the full persistenceId.
       private def mapEntityIdOffsetToPidHandledByThisStream(
           entityIdOffsets: Seq[EntityIdOffset]): Seq[PersistenceIdSeqNr] =
         entityIdOffsets.flatMap { offset =>
-          val pid = mapEntityIdToPid(offset.entityId)
+          val pid = mapEntityIdToPid(entityType, offset.entityId)
           if (sliceHandledByThisStream(pid)) Some(PersistenceIdSeqNr(pid, offset.seqNr))
           else None
         }
