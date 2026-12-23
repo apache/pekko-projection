@@ -230,33 +230,6 @@ object EventProducer {
         interceptor))
   }
 
-  /**
-   * INTERNAL API
-   */
-  private[pekko] def eventsBySlicesQueriesForStreamIds(
-      sources: Set[EventProducerSource],
-      system: ActorSystem[?]): Map[String, EventsBySliceQuery] = {
-    queriesForStreamIds(sources, system).map {
-      case (streamId, q: EventsBySliceQuery) => streamId -> q
-      case (_, other)                        =>
-        throw new IllegalArgumentException(s"Expected EventsBySliceQuery but was [${other.getClass.getName}]")
-    }
-  }
-
-  /**
-   * INTERNAL API
-   */
-  private[pekko] def currentEventsByPersistenceIdQueriesForStreamIds(
-      sources: Set[EventProducerSource],
-      system: ActorSystem[?]): Map[String, CurrentEventsByPersistenceIdTypedQuery] = {
-    queriesForStreamIds(sources, system).map {
-      case (streamId, q: CurrentEventsByPersistenceIdTypedQuery) => streamId -> q
-      case (_, other)                                            =>
-        throw new IllegalArgumentException(
-          s"Expected CurrentEventsByPersistenceIdQuery but was [${other.getClass.getName}]")
-    }
-  }
-
   /** Resolve query capabilities at service construction, not for each envelope. */
   private[pekko] def streamQueriesForSources(
       sources: Set[EventProducerSource],

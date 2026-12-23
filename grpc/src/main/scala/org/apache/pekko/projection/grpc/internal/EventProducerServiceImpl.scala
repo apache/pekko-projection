@@ -227,7 +227,7 @@ import scala.util.Success
                 env.source)
               StreamOut(
                 StreamOut.Message.FilteredEvent(
-                  FilteredEvent(env.persistenceId, env.sequenceNr, env.slice, Some(protoOffset(env)))))
+                  FilteredEvent(env.persistenceId, env.sequenceNr, env.slice, Some(protoOffset(env)), env.source)))
           }
         }
 

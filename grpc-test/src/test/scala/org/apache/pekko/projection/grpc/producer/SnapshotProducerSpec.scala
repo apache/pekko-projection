@@ -259,6 +259,25 @@ class SnapshotProducerSpec
       journal.liveQueries.poll() shouldBe LiveQuery(entityType, 0, 1023, NoOffset, fromSnapshot = false)
     }
 
+    "retain the origin of a snapshot that is filtered out by the transformation" in {
+      val withoutResets = Transformation.empty.registerMapper[String, String](event =>
+        if (event.startsWith("reset:")) None else Some(event))
+      val source = EventProducerSource(entityType, "filtered-snapshots", withoutResets, settings())
+        .withStartingFromSnapshots(transformSnapshot)
+
+      withProducer(Set(source)) { port =>
+        withReader("filtered-snapshots", port) { reader =>
+          val snapshot =
+            reader.eventsBySlices[String]("filtered-snapshots", 0, 1023, NoOffset).runWith(Sink.head).futureValue
+          snapshot.filtered shouldBe true
+          snapshot.sequenceNr shouldBe 7L
+          // needed by the offset store to accept the jump in sequence numbers
+          snapshot.source shouldBe "SN"
+        }
+      }
+      journal.liveQueries.clear()
+    }
+
     "choose snapshot or ordinary replay for the selected stream" in {
       val snapshot = EventProducerSource(entityType, "snapshots", Transformation.identity, settings())
         .withProducerFilter(allow)
