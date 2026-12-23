@@ -64,10 +64,15 @@ public class ProducerCompileTest {
                 "ShoppingCart", "cart", synchronousEnvelope, EventProducerSettings.apply(system))
             .withProducerFilter((EventEnvelope<Integer> env) -> env.event().doubleValue() > 0.0);
 
+    EventProducerSource topicSource =
+        new EventProducerSource(
+                "ShoppingCart", "cart", transformation, EventProducerSettings.apply(system))
+            .withTopicProducerFilter("shop/+/cart");
+
     Function<HttpRequest, CompletionStage<HttpResponse>> eventProducerService =
         EventProducer.grpcServiceHandler(system, source);
     Function<HttpRequest, CompletionStage<HttpResponse>> eventProducerServiceWithMultiple =
-        EventProducer.grpcServiceHandler(system, Set.of(source));
+        EventProducer.grpcServiceHandler(system, Set.of(topicSource));
 
     @SuppressWarnings("unchecked")
     Function<HttpRequest, CompletionStage<HttpResponse>> service =
