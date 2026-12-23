@@ -128,6 +128,9 @@ class KafkaToSlickIntegrationSpec extends KafkaSpecBase(ConfigFactory.load().wit
   override implicit def patienceConfig: PatienceConfig =
     PatienceConfig(timeout = Span(30, Seconds), interval = Span(500, Milliseconds))
 
+  // The default of 3 seconds can be too short in CI, because it includes the time to join the Kafka consumer group
+  private val projectionTimeout = 30.seconds
+
   val dbConfig: DatabaseConfig[H2Profile] = DatabaseConfig.forConfig(SlickSettings.configPath, config)
   val offsetStore = new SlickOffsetStore(system.toTyped, dbConfig, SlickSettings(system.toTyped))
   val repository = new EventTypeCountRepository(dbConfig)
@@ -171,7 +174,7 @@ class KafkaToSlickIntegrationSpec extends KafkaSpecBase(ConfigFactory.load().wit
               repository.incrementCount(projectionId, userEvent.eventType)
             })
 
-      projectionTestKit.run(slickProjection, remainingOrDefault) {
+      projectionTestKit.run(slickProjection, projectionTimeout) {
         assertEventTypeCount(projectionId)
         assertAllOffsetsObserved(projectionId, topicName)
       }
@@ -217,7 +220,7 @@ class KafkaToSlickIntegrationSpec extends KafkaSpecBase(ConfigFactory.load().wit
               })
           .withRecoveryStrategy(HandlerRecoveryStrategy.retryAndFail(retries = 1, delay = 0.millis))
 
-      projectionTestKit.run(slickProjection, remainingOrDefault) {
+      projectionTestKit.run(slickProjection, projectionTimeout) {
         assertEventTypeCount(projectionId)
         assertAllOffsetsObserved(projectionId, topicName)
       }
@@ -254,7 +257,7 @@ class KafkaToSlickIntegrationSpec extends KafkaSpecBase(ConfigFactory.load().wit
             })
       }
 
-      projectionTestKit.run(slickProjection(), remainingOrDefault) {
+      projectionTestKit.run(slickProjection(), projectionTimeout) {
         assertEventTypeCount(projectionId)
         assertAllOffsetsObserved(projectionId, topicName)
       }
@@ -267,7 +270,7 @@ class KafkaToSlickIntegrationSpec extends KafkaSpecBase(ConfigFactory.load().wit
         .futureValue
 
       // re-run it in order to read back persisted offsets
-      projectionTestKit.run(slickProjection(), remainingOrDefault) {
+      projectionTestKit.run(slickProjection(), projectionTimeout) {
         val count = dbConfig.db.run(repository.findByEventType(projectionId, EventType.Login)).futureValue.value.count
         count shouldBe (userEvents.count(_.eventType == EventType.Login) + 2)
 
