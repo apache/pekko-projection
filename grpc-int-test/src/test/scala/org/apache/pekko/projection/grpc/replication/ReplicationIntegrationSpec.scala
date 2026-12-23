@@ -56,7 +56,7 @@ import scala.concurrent.duration.DurationInt
 
 object ReplicationIntegrationSpec {
 
-  private def config(dc: ReplicaId): Config =
+  private[replication] def config(dc: ReplicaId): Config =
     ConfigFactory.parseString(s"""
        pekko.actor.provider = cluster
        pekko.actor {

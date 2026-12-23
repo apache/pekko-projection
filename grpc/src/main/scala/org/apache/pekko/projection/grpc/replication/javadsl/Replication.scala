@@ -139,13 +139,7 @@ object Replication {
         scalaReplicationSettings,
         scalaProducerFilter,
         replicatedEntity)(system)
-    val scalaSource = scalaRESOG.eventProducerService
-    val jEventProducerSource = new EventProducerSource(
-      scalaSource.entityType,
-      scalaSource.streamId,
-      scalaSource.transformation.toJava,
-      scalaSource.settings,
-      scalaSource.producerFilter.apply)
+    val jEventProducerSource = EventProducerSource.fromScala(scalaRESOG.eventProducerService)
 
     new Replication[Command] {
       override def eventProducerService: EventProducerSource = jEventProducerSource

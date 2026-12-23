@@ -41,6 +41,7 @@ import pekko.projection.grpc.internal.proto.LoadEventRequest
 import pekko.projection.grpc.internal.proto.LoadEventResponse
 import pekko.projection.grpc.internal.proto.Offset
 import pekko.projection.grpc.internal.proto.PersistenceIdSeqNr
+import pekko.projection.grpc.internal.proto.ReplicaInfo
 import pekko.projection.grpc.internal.proto.StreamIn
 import pekko.projection.grpc.internal.proto.StreamOut
 import pekko.projection.grpc.producer.scaladsl.EventProducer
@@ -190,7 +191,7 @@ import scala.util.control.NonFatal
       }
 
       log.debugN(
-        "Starting eventsBySlices stream [{}], [{}], slices [{} - {}], offset [{}]",
+        "Starting eventsBySlices stream [{}], [{}], slices [{} - {}], offset [{}]{}",
         producerSource.streamId,
         producerSource.entityType,
         init.sliceMin,
@@ -198,7 +199,8 @@ import scala.util.control.NonFatal
         offset match {
           case t: TimestampOffset => t.timestamp
           case _                  => offset
-        })
+        },
+        init.replicaInfo.fold("")(info => s", remote replica [${info.replicaId}]"))
 
       val queries = queriesPerStreamId(init.streamId)
       val events = queries.eventsBySlices(init.sliceMin, init.sliceMax, offset)
@@ -216,9 +218,11 @@ import scala.util.control.NonFatal
               replayParallelism = producerSource.settings.replayParallelism))
           .join(Flow.fromSinkAndSource(Sink.ignore, events))
 
+      val eventOriginFilter = eventOriginFilterFor(producerSource, init.replicaInfo)
+
       val eventsStreamOut: Flow[StreamIn, StreamOut, NotUsed] =
         eventsFlow.mapAsync(producerSource.settings.transformationParallelism) { env =>
-          transformAndEncodeEvent(producerSource.transformation, env).map {
+          filterAndEncodeEvent(eventOriginFilter, producerSource.transformation, env).map {
             case Some(event) =>
               if (log.isTraceEnabled)
                 log.traceN(
@@ -267,6 +271,21 @@ import scala.util.control.NonFatal
         throw new IllegalArgumentException(s"Unexpected offset type [$other]")
     }
   }
+
+  private def eventOriginFilterFor(
+      producerSource: EventProducer.EventProducerSource,
+      replicaInfo: Option[ReplicaInfo]): EventEnvelope[?] => Boolean =
+    producerSource.replicatedEventOriginFilter match {
+      case Some(filter) => filter.createFilter(replicaInfo)
+      case None         => _ => true
+    }
+
+  private def filterAndEncodeEvent(
+      eventOriginFilter: EventEnvelope[?] => Boolean,
+      transformation: Transformation,
+      env: EventEnvelope[?]): Future[Option[Event]] =
+    if (eventOriginFilter(env)) transformAndEncodeEvent(transformation, env)
+    else futureNone // don't pass the payload across the wire
 
   private def transformAndEncodeEvent(transformation: Transformation, env: EventEnvelope[?]): Future[Option[Event]] = {
     if (env.filtered) {
@@ -352,7 +371,8 @@ import scala.util.control.NonFatal
           import system.executionContext
           q.loadEnvelope[Any](req.persistenceId, req.seqNr)
             .flatMap { env =>
-              transformAndEncodeEvent(producerSource.transformation, env).map {
+              val eventOriginFilter = eventOriginFilterFor(producerSource, req.replicaInfo)
+              filterAndEncodeEvent(eventOriginFilter, producerSource.transformation, env).map {
                 case Some(event) =>
                   if (log.isTraceEnabled)
                     log.traceN(
