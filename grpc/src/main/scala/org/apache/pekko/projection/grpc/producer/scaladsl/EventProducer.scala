@@ -20,6 +20,7 @@ import org.apache.pekko
 import pekko.Done
 import pekko.actor.typed.ActorSystem
 import pekko.annotation.ApiMayChange
+import pekko.annotation.InternalApi
 import pekko.grpc.scaladsl.Metadata
 import pekko.http.scaladsl.model.HttpRequest
 import pekko.http.scaladsl.model.HttpResponse
@@ -32,6 +33,7 @@ import pekko.projection.grpc.internal.EventProducerServiceImpl
 import pekko.projection.grpc.internal.proto.EventProducerServicePowerApiHandler
 import pekko.projection.grpc.producer.EventProducerSettings
 import pekko.projection.grpc.producer.javadsl.{ Transformation => JTransformation }
+import pekko.projection.grpc.replication.internal.EventOriginFilter
 
 /**
  * The event producer implementation that can be included a gRPC route in a Pekko HTTP server.
@@ -45,7 +47,13 @@ object EventProducer {
         streamId: String,
         transformation: Transformation,
         settings: EventProducerSettings): EventProducerSource =
-      new EventProducerSource(entityType, streamId, transformation, settings, _ => true)
+      new EventProducerSource(
+        entityType,
+        streamId,
+        transformation,
+        settings,
+        _ => true,
+        replicatedEventOriginFilter = None)
 
     def apply[Event](
         entityType: String,
@@ -58,7 +66,8 @@ object EventProducer {
         streamId,
         transformation,
         settings,
-        producerFilter.asInstanceOf[EventEnvelope[Any] => Boolean])
+        producerFilter.asInstanceOf[EventEnvelope[Any] => Boolean],
+        replicatedEventOriginFilter = None)
 
   }
 
@@ -74,7 +83,9 @@ object EventProducer {
       val streamId: String,
       val transformation: Transformation,
       val settings: EventProducerSettings,
-      val producerFilter: EventEnvelope[Any] => Boolean) {
+      val producerFilter: EventEnvelope[Any] => Boolean,
+      /** INTERNAL API */
+      @InternalApi private[pekko] val replicatedEventOriginFilter: Option[EventOriginFilter]) {
     require(entityType.nonEmpty, "Entity type name must not be empty")
     require(streamId.nonEmpty, "Stream id must not be empty")
 
@@ -84,7 +95,14 @@ object EventProducer {
         streamId,
         transformation,
         settings,
-        producerFilter.asInstanceOf[EventEnvelope[Any] => Boolean])
+        producerFilter.asInstanceOf[EventEnvelope[Any] => Boolean],
+        replicatedEventOriginFilter)
+
+    /**
+     * INTERNAL API
+     */
+    @InternalApi private[pekko] def withReplicatedEventOriginFilter(filter: EventOriginFilter): EventProducerSource =
+      new EventProducerSource(entityType, streamId, transformation, settings, producerFilter, Some(filter))
 
   }
 

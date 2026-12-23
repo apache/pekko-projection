@@ -130,6 +130,25 @@ and other connection options as when using Apache Pekko gRPC directly. For more 
 It is also possible to set up @apidoc[pekko.projection.grpc.replication.*.ReplicationSettings] through APIs only and not rely
 on the configuration file at all.
 
+### Indirect replication
+
+A replica doesn't have to be connected to all other replicas. In a star topology, for example, the outer replicas
+are only connected to the replica in the center. An event is then replicated indirectly: the center replica forwards
+the events it has received from one outer replica to the other outer replicas.
+
+To set this up, only include the replicas that a replica is to consume events from in its `replicas`. A replica
+receives the following events from each replica that it consumes from:
+
+* events that originate from the replica it consumes from
+* events that originate from replicas that are not in its own `replicas`
+
+Events that originate from other replicas in its own `replicas` are not forwarded, since they are received directly
+from those replicas.
+
+All replicas that forward events, and all replicas that are to receive events indirectly, must run a version that
+supports indirect replication. Otherwise only events that originate from the replica that is consumed from are
+replicated.
+
 ### Binding the publisher
 
 Binding the publisher is a manual step to allow arbitrary customization of the Apache Pekko HTTP server and combining the endpoint

@@ -75,6 +75,7 @@ import pekko.projection.grpc.internal.proto.RemoveIncludeEntityIds
 import pekko.projection.grpc.internal.proto.RemoveIncludeRegexEntityIds
 import pekko.projection.grpc.internal.proto.RemoveIncludeTags
 import pekko.projection.grpc.internal.proto.ReplayReq
+import pekko.projection.grpc.internal.proto.ReplicaInfo
 import pekko.projection.grpc.internal.proto.StreamIn
 import pekko.projection.grpc.internal.proto.StreamOut
 import pekko.projection.internal.CanTriggerReplay
@@ -161,7 +162,7 @@ object GrpcReadJournal {
       clientSettings: GrpcClientSettings,
       protobufDescriptors: Seq[Descriptors.FileDescriptor])(
       implicit system: ClassicActorSystemProvider): GrpcReadJournal =
-    apply(settings, clientSettings, protobufDescriptors, ProtoAnySerialization.Prefer.Scala)
+    apply(settings, clientSettings, protobufDescriptors, ProtoAnySerialization.Prefer.Scala, replicaInfo = None)
 
   /**
    * INTERNAL API
@@ -170,7 +171,8 @@ object GrpcReadJournal {
       settings: GrpcQuerySettings,
       clientSettings: GrpcClientSettings,
       protobufDescriptors: Seq[Descriptors.FileDescriptor],
-      protobufPrefer: ProtoAnySerialization.Prefer)(implicit system: ClassicActorSystemProvider): GrpcReadJournal = {
+      protobufPrefer: ProtoAnySerialization.Prefer,
+      replicaInfo: Option[ReplicaInfo])(implicit system: ClassicActorSystemProvider): GrpcReadJournal = {
 
     // FIXME issue #702 This probably means that one GrpcReadJournal instance is created for each Projection instance,
     // and therefore one grpc client for each. Is that fine or should the client be shared for same clientSettings?
@@ -182,7 +184,8 @@ object GrpcReadJournal {
       system.classicSystem.asInstanceOf[ExtendedActorSystem],
       settings,
       withChannelBuilderOverrides(clientSettings),
-      protoAnySerialization)
+      protoAnySerialization,
+      replicaInfo)
   }
 
   private def withChannelBuilderOverrides(clientSettings: GrpcClientSettings): GrpcClientSettings = {
@@ -202,7 +205,8 @@ final class GrpcReadJournal private (
     system: ExtendedActorSystem,
     settings: GrpcQuerySettings,
     clientSettings: GrpcClientSettings,
-    protoAnySerialization: ProtoAnySerialization)
+    protoAnySerialization: ProtoAnySerialization,
+    replicaInfo: Option[ReplicaInfo])
     extends ReadJournal
     with EventsBySliceQuery
     with EventTimestampQuery
@@ -220,7 +224,8 @@ final class GrpcReadJournal private (
       system,
       GrpcQuerySettings(config),
       withChannelBuilderOverrides(GrpcClientSettings.fromConfig(config.getConfig("client"))(system)),
-      new ProtoAnySerialization(system.toTyped, descriptors = Nil, protoAnyPrefer))
+      new ProtoAnySerialization(system.toTyped, descriptors = Nil, protoAnyPrefer),
+      replicaInfo = None)
 
   // When created from `GrpcReadJournalProvider`.
   def this(system: ExtendedActorSystem, config: Config, cfgPath: String) =
@@ -380,7 +385,7 @@ final class GrpcReadJournal private (
         .lazyFutureSource { () =>
           consumerFilter.ref.ask[ConsumerFilter.CurrentFilter](ConsumerFilter.GetFilter(streamId, _)).map { filter =>
             val protoCriteria = toProtoFilterCriteria(filter.criteria)
-            val initReq = InitReq(streamId, minSlice, maxSlice, protoOffset, protoCriteria)
+            val initReq = InitReq(streamId, minSlice, maxSlice, protoOffset, protoCriteria, replicaInfo)
 
             Source
               .single(StreamIn(StreamIn.Message.Init(initReq)))
@@ -530,7 +535,7 @@ final class GrpcReadJournal private (
       sequenceNr)
     import system.dispatcher
     addRequestHeaders(client.loadEvent())
-      .invoke(LoadEventRequest(settings.streamId, persistenceId, sequenceNr))
+      .invoke(LoadEventRequest(settings.streamId, persistenceId, sequenceNr, replicaInfo))
       .map {
         case LoadEventResponse(LoadEventResponse.Message.Event(event), _) =>
           eventToEnvelope(event, settings.streamId)

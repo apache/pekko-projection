@@ -82,9 +82,13 @@ object GrpcReadJournal {
       clientSettings: GrpcClientSettings,
       protobufDescriptors: java.util.List[Descriptors.FileDescriptor]): GrpcReadJournal = {
     import scala.jdk.CollectionConverters._
-    new GrpcReadJournal(scaladsl
-      .GrpcReadJournal(settings, clientSettings, protobufDescriptors.asScala.toList, ProtoAnySerialization.Prefer.Java)(
-        system))
+    new GrpcReadJournal(
+      scaladsl.GrpcReadJournal(
+        settings,
+        clientSettings,
+        protobufDescriptors.asScala.toList,
+        ProtoAnySerialization.Prefer.Java,
+        replicaInfo = None)(system))
   }
 
 }
