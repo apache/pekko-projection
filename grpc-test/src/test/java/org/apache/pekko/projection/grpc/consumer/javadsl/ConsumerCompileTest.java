@@ -105,6 +105,17 @@ public class ConsumerCompileTest {
         List.of(ShoppingcartApiProto.javaDescriptor()));
   }
 
+  static GrpcQuerySettings initialConsumerFilter(String streamId, String tag) {
+    // a list of a subtype of FilterCriteria is accepted
+    List<ConsumerFilter.ExcludeTags> pretyped =
+        List.of(new ConsumerFilter.ExcludeTags(Set.of(tag)));
+    List<ConsumerFilter.FilterCriteria> criteria =
+        List.of(ConsumerFilter.excludeAll(), new ConsumerFilter.IncludeTags(Set.of(tag)));
+    return GrpcQuerySettings.create(streamId)
+        .withInitialConsumerFilter(pretyped)
+        .withInitialConsumerFilter(criteria);
+  }
+
   static ConsumerFilter.UpdateFilter includeOnly(String streamId, String tag) {
     return new ConsumerFilter.UpdateFilter(
         streamId,
