@@ -194,6 +194,12 @@ class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
         val serviceSource = producerSource.asScala
         serviceSource.producerFilter(included) shouldBe true
         serviceSource.producerFilter(excluded) shouldBe false
+        // The filter that indirect replication relies on must not be lost either.
+        serviceSource.replicatedEventOriginFilter shouldBe defined
+        producerSource
+          .withProducerFilter(filter)
+          .asScala
+          .replicatedEventOriginFilter shouldBe serviceSource.replicatedEventOriginFilter
       } finally {
         kit.shutdownTestKit()
       }

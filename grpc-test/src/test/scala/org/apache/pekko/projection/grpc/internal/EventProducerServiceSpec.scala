@@ -29,10 +29,15 @@ import pekko.persistence.query.scaladsl.ReadJournal
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.query.typed.scaladsl.CurrentEventsByPersistenceIdTypedQuery
 import pekko.persistence.query.typed.scaladsl.EventsBySliceQuery
+import pekko.persistence.query.typed.scaladsl.LoadEventQuery
 import pekko.persistence.typed.PersistenceId
+import pekko.persistence.typed.ReplicaId
+import pekko.persistence.typed.internal.ReplicatedEventMetadata
+import pekko.persistence.typed.internal.VersionVector
 import pekko.projection.grpc.internal.proto.EventTimestampRequest
 import pekko.projection.grpc.internal.proto.InitReq
 import pekko.projection.grpc.internal.proto.LoadEventRequest
+import pekko.projection.grpc.internal.proto.ReplicaInfo
 import pekko.projection.grpc.internal.proto.StreamIn
 import pekko.projection.grpc.internal.proto.StreamOut
 import pekko.projection.grpc.producer.EventProducerSettings
@@ -41,6 +46,7 @@ import pekko.projection.grpc.producer.javadsl.{ Transformation => JavaTransforma
 import pekko.projection.grpc.producer.scaladsl.EventProducer.EventProducerSource
 import pekko.projection.grpc.producer.scaladsl.EventProducer.Transformation
 import pekko.projection.grpc.producer.scaladsl.EventProducerInterceptor
+import pekko.projection.grpc.replication.internal.EventOriginFilter
 import pekko.stream.scaladsl.Keep
 import pekko.stream.scaladsl.Sink
 import pekko.stream.scaladsl.Source
@@ -96,6 +102,16 @@ object EventProducerServiceSpec {
     override def sliceRanges(numberOfRanges: Int): Seq[Range] =
       persistenceExt.sliceRanges(numberOfRanges)
   }
+
+  class TestLoadEventQuery()(implicit system: ActorSystem[?]) extends TestEventsBySliceQuery with LoadEventQuery {
+    private val envelopes = new ConcurrentHashMap[(String, Long), EventEnvelope[String]]()
+
+    def put(env: EventEnvelope[String]): Unit =
+      envelopes.put(env.persistenceId -> env.sequenceNr, env)
+
+    override def loadEnvelope[Event](persistenceId: String, sequenceNr: Long): Future[EventEnvelope[Event]] =
+      Future.successful(envelopes.get(persistenceId -> sequenceNr).asInstanceOf[EventEnvelope[Event]])
+  }
 }
 
 class EventProducerServiceSpec
@@ -110,6 +126,8 @@ class EventProducerServiceSpec
 
   private val eventsBySlicesQuery1 = new TestEventsBySliceQuery
   private val eventsBySlicesQuery2 = new TestEventsBySliceQuery
+  private val replicatedQuery1 = new TestLoadEventQuery
+  private val replicatedQuery2 = new TestLoadEventQuery
   private val transformation =
     Transformation.empty.registerAsyncMapper((event: String) => {
       if (event.contains("*"))
@@ -122,6 +140,10 @@ class EventProducerServiceSpec
   val streamId1 = "stream_id_" + entityType1
   val entityType2 = nextEntityType()
   val streamId2 = "stream_id_" + entityType2
+  private val replicatedEntityType1 = nextEntityType()
+  private val replicatedStreamId1 = "stream_id_" + replicatedEntityType1
+  private val replicatedEntityType2 = nextEntityType()
+  private val replicatedStreamId2 = "stream_id_" + replicatedEntityType2
 
   private val notUsedCurrentEventsByPersistenceIdQuery = new CurrentEventsByPersistenceIdTypedQuery {
 
@@ -132,13 +154,23 @@ class EventProducerServiceSpec
       throw new IllegalStateException("Unexpected use of currentEventsByPersistenceId")
   }
   private val notUsedCurrentEventsByPersistenceIdQueries =
-    Map(streamId1 -> notUsedCurrentEventsByPersistenceIdQuery, streamId2 -> notUsedCurrentEventsByPersistenceIdQuery)
+    Seq(streamId1, streamId2, replicatedStreamId1, replicatedStreamId2)
+      .map(_ -> notUsedCurrentEventsByPersistenceIdQuery)
+      .toMap
 
   private val eventProducerSources = Set(
     EventProducerSource(entityType1, streamId1, transformation, settings),
-    EventProducerSource(entityType2, streamId2, transformation, settings))
-  val queries =
-    Map(streamId1 -> eventsBySlicesQuery1, streamId2 -> eventsBySlicesQuery2)
+    EventProducerSource(entityType2, streamId2, transformation, settings),
+    EventProducerSource(replicatedEntityType1, replicatedStreamId1, transformation, settings)
+      .withReplicatedEventOriginFilter(new EventOriginFilter(ReplicaId("replica1"))),
+    EventProducerSource(replicatedEntityType2, replicatedStreamId2, transformation, settings)
+      .withReplicatedEventOriginFilter(new EventOriginFilter(ReplicaId("replica1"))))
+  val queries: Map[String, TestEventsBySliceQuery] =
+    Map(
+      streamId1 -> eventsBySlicesQuery1,
+      streamId2 -> eventsBySlicesQuery2,
+      replicatedStreamId1 -> replicatedQuery1,
+      replicatedStreamId2 -> replicatedQuery2)
   private val eventProducerService =
     new EventProducerServiceImpl(
       system,
@@ -180,6 +212,46 @@ class EventProducerServiceSpec
       source = "",
       tags)
   }
+
+  private def createReplicatedEnvelope(
+      streamId: String,
+      pid: PersistenceId,
+      seqNr: Long,
+      origin: String): EventEnvelope[String] = {
+    val env = createEnvelope(streamId, pid, seqNr, s"e-$seqNr")
+    withMetadata(env, env.eventOption, origin)
+  }
+
+  // events from backtracking don't have the payload
+  private def createBacktrackingEnvelope(
+      streamId: String,
+      pid: PersistenceId,
+      seqNr: Long): EventEnvelope[String] = {
+    val env = createEnvelope(streamId, pid, seqNr, s"e-$seqNr")
+    new EventEnvelope[String](
+      env.offset,
+      env.persistenceId,
+      env.sequenceNr,
+      None,
+      env.timestamp,
+      None,
+      env.entityType,
+      env.slice)
+  }
+
+  private def withMetadata(
+      env: EventEnvelope[String],
+      event: Option[String],
+      origin: String): EventEnvelope[String] =
+    new EventEnvelope[String](
+      env.offset,
+      env.persistenceId,
+      env.sequenceNr,
+      event,
+      env.timestamp,
+      Some(ReplicatedEventMetadata(ReplicaId(origin), env.sequenceNr, VersionVector.empty, concurrent = false)),
+      env.entityType,
+      env.slice)
 
   "EventProducerService" must {
     "emit events" in {
@@ -244,6 +316,70 @@ class EventProducerServiceSpec
       out3.message.isEvent shouldBe true
       out3.getEvent.persistenceId shouldBe env3.persistenceId
       out3.getEvent.seqNr shouldBe env3.sequenceNr
+    }
+
+    "filter based on event origin" in {
+      // the consumer is replica2, which is also connected to replica3, but not to replica4
+      val replicaInfo = ReplicaInfo("replica2", List("replica1", "replica3"))
+      val initReq = InitReq(replicatedStreamId1, 0, 1023, offset = None, replicaInfo = Some(replicaInfo))
+      val probe = runEventsBySlices(Source.single(StreamIn(StreamIn.Message.Init(initReq))).concat(Source.maybe))
+      probe.request(100)
+      val testPublisher = replicatedQuery1.testPublisher(replicatedEntityType1).futureValue
+
+      val pid = nextPid(replicatedEntityType1)
+      def send(seqNr: Long, origin: String): Unit =
+        testPublisher.sendNext(createReplicatedEnvelope(replicatedStreamId1, pid, seqNr, origin))
+
+      send(1L, "replica1")
+      send(2L, "replica2")
+      send(3L, "replica3")
+      send(4L, "replica4")
+      testPublisher.sendNext(createBacktrackingEnvelope(replicatedStreamId1, pid, 2L))
+
+      // emitted because replica1 is the producer
+      probe.expectNext().getEvent.seqNr shouldBe 1L
+      // filtered because replica2 is the consumer
+      probe.expectNext().getFilteredEvent.seqNr shouldBe 2L
+      // filtered because the consumer receives it directly from replica3
+      probe.expectNext().getFilteredEvent.seqNr shouldBe 3L
+      // emitted because the consumer is not connected to replica4
+      probe.expectNext().getEvent.seqNr shouldBe 4L
+      // emitted because the origin is not known for events from backtracking, filtered by loadEvent
+      probe.expectNext().getEvent.seqNr shouldBe 2L
+    }
+
+    "only emit events originating from the producer to consumers that don't send replica info" in {
+      val initReq = InitReq(replicatedStreamId2, 0, 1023, offset = None)
+      val probe = runEventsBySlices(Source.single(StreamIn(StreamIn.Message.Init(initReq))).concat(Source.maybe))
+      probe.request(100)
+      val testPublisher = replicatedQuery2.testPublisher(replicatedEntityType2).futureValue
+
+      val pid = nextPid(replicatedEntityType2)
+      testPublisher.sendNext(createReplicatedEnvelope(replicatedStreamId2, pid, 1L, "replica1"))
+      testPublisher.sendNext(createReplicatedEnvelope(replicatedStreamId2, pid, 2L, "replica4"))
+
+      probe.expectNext().getEvent.seqNr shouldBe 1L
+      probe.expectNext().getFilteredEvent.seqNr shouldBe 2L
+    }
+
+    "filter loaded events based on event origin" in {
+      val pid = nextPid(replicatedEntityType1)
+      Seq("replica1", "replica2", "replica3", "replica4").zipWithIndex.foreach {
+        case (origin, index) =>
+          replicatedQuery1.put(createReplicatedEnvelope(replicatedStreamId1, pid, index + 1L, origin))
+      }
+
+      def isLoaded(seqNr: Long, replicaInfo: Option[ReplicaInfo]): Boolean = {
+        val response = eventProducerService
+          .loadEvent(LoadEventRequest(replicatedStreamId1, pid.id, seqNr, replicaInfo), MetadataBuilder.empty)
+          .futureValue
+        response.message.isEvent should !==(response.message.isFilteredEvent)
+        response.message.isEvent
+      }
+
+      val replicaInfo = Some(ReplicaInfo("replica2", List("replica1", "replica3")))
+      (1L to 4L).filter(isLoaded(_, replicaInfo)) shouldBe Seq(1L, 4L)
+      (1L to 4L).filter(isLoaded(_, None)) shouldBe Seq(1L)
     }
 
     "intercept and fail requests" in {

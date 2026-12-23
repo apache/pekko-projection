@@ -43,6 +43,8 @@ import pekko.projection.ProjectionId
 import pekko.projection.eventsourced.scaladsl.EventSourcedProvider
 import pekko.projection.grpc.consumer.GrpcQuerySettings
 import pekko.projection.grpc.consumer.scaladsl.GrpcReadJournal
+import pekko.projection.grpc.internal.ProtoAnySerialization
+import pekko.projection.grpc.internal.proto.ReplicaInfo
 import pekko.projection.grpc.producer.scaladsl.EventProducer
 import pekko.projection.grpc.producer.scaladsl.EventProducer.EventProducerSource
 import pekko.projection.grpc.producer.scaladsl.EventProducer.Transformation
@@ -76,8 +78,6 @@ private[pekko] object ReplicationImpl {
 
   private val log = LoggerFactory.getLogger(classOf[ReplicationImpl[?]])
 
-  private val filteredEvent = Future.successful(None)
-
   /**
    * Called to bootstrap the entity on each cluster node in each of the replicas.
    *
@@ -92,21 +92,13 @@ private[pekko] object ReplicationImpl {
       "Replicated Event Sourcing over gRPC only possible together with Pekko cluster (pekko.actor.provider = cluster)")
 
     // set up a publisher
-    val onlyLocalOriginTransformer = Transformation.empty.registerAsyncEnvelopeOrElseMapper(envelope =>
-      envelope.eventMetadata match {
-        case Some(meta: ReplicatedEventMetadata) =>
-          if (meta.originReplica == settings.selfReplicaId) Future.successful(envelope.eventOption)
-          else filteredEvent // Optimization: was replicated to this DC, don't pass the payload across the wire
-        case _ =>
-          throw new IllegalArgumentException(
-            s"Got an event without replication metadata, not supported (pid: ${envelope.persistenceId}, seq_nr: ${envelope.sequenceNr})")
-      })
     val eps = EventProducerSource(
       settings.entityTypeKey.name,
       settings.streamId,
-      onlyLocalOriginTransformer,
+      Transformation.identity,
       settings.eventProducerSettings,
       producerFilter.asInstanceOf[EventEnvelope[Any] => Boolean])
+      .withReplicatedEventOriginFilter(new EventOriginFilter(settings.selfReplicaId))
 
     val sharding = ClusterSharding(system)
     sharding.init(replicatedEntity.entity)
@@ -141,7 +133,13 @@ private[pekko] object ReplicationImpl {
       val s = GrpcQuerySettings(settings.streamId)
       remoteReplica.additionalQueryRequestMetadata.fold(s)(s.withAdditionalRequestMetadata)
     }
-    val eventsBySlicesQuery = GrpcReadJournal(grpcQuerySettings, remoteReplica.grpcClientSettings, Nil)
+    val replicaInfo = ReplicaInfo(settings.selfReplicaId.id, settings.otherReplicas.toSeq.map(_.replicaId.id))
+    val eventsBySlicesQuery = GrpcReadJournal(
+      grpcQuerySettings,
+      remoteReplica.grpcClientSettings,
+      Nil,
+      ProtoAnySerialization.Prefer.Scala,
+      Some(replicaInfo))
     log.infoN(
       "Starting {} projection streams{} consuming events for Replicated Entity [{}] from [{}] (at {}:{})",
       remoteReplica.numberOfConsumers,
@@ -179,10 +177,21 @@ private[pekko] object ReplicationImpl {
               envelope =>
                 if (!envelope.filtered) {
                   envelope.eventMetadata match {
-                    case Some(replicatedEventMetadata: ReplicatedEventMetadata) =>
-                      // skipping events originating from other replicas is handled by filtering but for good measure
-                      require(replicatedEventMetadata.originReplica == remoteReplica.replicaId)
+                    case Some(replicatedEventMetadata: ReplicatedEventMetadata)
+                        if replicatedEventMetadata.originReplica == settings.selfReplicaId =>
+                      // skipping events originating from self replica (break cycle) is handled by filtering
+                      // on the producer side, but for good measure
+                      if (log.isTraceEnabled)
+                        log.traceN(
+                          "[{}] ignoring event from replica [{}] with self origin (pid [{}], seq_nr [{}])",
+                          projectionKey,
+                          remoteReplica.replicaId,
+                          envelope.persistenceId,
+                          envelope.sequenceNr)
+                      Future.successful(Done)
 
+                    case Some(replicatedEventMetadata: ReplicatedEventMetadata) =>
+                      // the origin is another replica than remoteReplica when replicated indirectly
                       val replicationId = ReplicationId.fromString(envelope.persistenceId)
                       val destinationReplicaId = replicationId.withReplica(settings.selfReplicaId)
                       val entityRef =
@@ -193,7 +202,7 @@ private[pekko] object ReplicationImpl {
                           projectionKey,
                           replicatedEventMetadata.originReplica,
                           destinationReplicaId.persistenceId.id,
-                          envelope.sequenceNr,
+                          replicatedEventMetadata.originSequenceNr,
                           replicatedEventMetadata.version)
                       }
                       val askResult = entityRef.ask[Done](replyTo =>
@@ -223,7 +232,7 @@ private[pekko] object ReplicationImpl {
                         ", is the remote entity really a Replicated Event Sourced Entity?")
                   }
                 } else {
-                  // Events not originating on sending side already are filtered/have no payload and end up here
+                  // Events excluded by the origin filter on the sending side have no payload and end up here
                   if (log.isTraceEnabled)
                     log.traceN(
                       "[{}] ignoring filtered event from replica [{}] (pid [{}], seq_nr [{}])",

@@ -15,8 +15,28 @@ package org.apache.pekko.projection.grpc.producer.javadsl
 
 import org.apache.pekko
 import pekko.annotation.ApiMayChange
+import pekko.annotation.InternalApi
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.projection.grpc.producer.EventProducerSettings
+import pekko.projection.grpc.producer.scaladsl
+import pekko.projection.grpc.replication.internal.EventOriginFilter
+
+@ApiMayChange
+object EventProducerSource {
+
+  /**
+   * INTERNAL API
+   */
+  @InternalApi private[pekko] def fromScala(
+      source: scaladsl.EventProducer.EventProducerSource): EventProducerSource =
+    new EventProducerSource(
+      source.entityType,
+      source.streamId,
+      source.transformation.toJava,
+      source.settings,
+      source.producerFilter.apply(_),
+      source.replicatedEventOriginFilter)
+}
 
 /**
  * @param entityType The internal entity type name
@@ -25,15 +45,24 @@ import pekko.projection.grpc.producer.EventProducerSettings
  * @param settings The event producer settings used (can be shared for multiple sources)
  */
 @ApiMayChange
-final class EventProducerSource(
+final class EventProducerSource private (
     val entityType: String,
     val streamId: String,
     val transformation: Transformation,
     val settings: EventProducerSettings,
-    val producerFilter: java.util.function.Predicate[EventEnvelope[Any]]) {
+    val producerFilter: java.util.function.Predicate[EventEnvelope[Any]],
+    replicatedEventOriginFilter: Option[EventOriginFilter]) {
+
+  def this(
+      entityType: String,
+      streamId: String,
+      transformation: Transformation,
+      settings: EventProducerSettings,
+      producerFilter: java.util.function.Predicate[EventEnvelope[Any]]) =
+    this(entityType, streamId, transformation, settings, producerFilter, replicatedEventOriginFilter = None)
 
   def this(entityType: String, streamId: String, transformation: Transformation, settings: EventProducerSettings) =
-    this(entityType, streamId, transformation, settings, producerFilter = _ => true)
+    this(entityType, streamId, transformation, settings, producerFilter = _ => true, replicatedEventOriginFilter = None)
 
   def withProducerFilter[Event](
       producerFilter: java.util.function.Predicate[EventEnvelope[Event]]): EventProducerSource =
@@ -42,9 +71,16 @@ final class EventProducerSource(
       streamId,
       transformation,
       settings,
-      producerFilter.asInstanceOf[java.util.function.Predicate[EventEnvelope[Any]]])
+      producerFilter.asInstanceOf[java.util.function.Predicate[EventEnvelope[Any]]],
+      replicatedEventOriginFilter)
 
-  def asScala: org.apache.pekko.projection.grpc.producer.scaladsl.EventProducer.EventProducerSource =
-    org.apache.pekko.projection.grpc.producer.scaladsl.EventProducer
-      .EventProducerSource(entityType, streamId, transformation.delegate, settings, producerFilter.test)
+  def asScala: scaladsl.EventProducer.EventProducerSource = {
+    val source = scaladsl.EventProducer.EventProducerSource(
+      entityType,
+      streamId,
+      transformation.delegate,
+      settings,
+      producerFilter.test)
+    replicatedEventOriginFilter.fold(source)(source.withReplicatedEventOriginFilter)
+  }
 }
