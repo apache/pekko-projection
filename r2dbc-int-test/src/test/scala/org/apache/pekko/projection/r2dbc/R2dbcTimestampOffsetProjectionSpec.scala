@@ -1508,6 +1508,7 @@ class R2dbcTimestampOffsetProjectionSpec
               super.deleteOldTimestampOffsets()
             }
           }
+        case other => throw new IllegalArgumentException(s"Unsupported dialect [$other]")
       }
     }
 

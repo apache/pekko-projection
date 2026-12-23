@@ -157,6 +157,7 @@ object R2dbcProjectionSpec {
               id = excluded.id,
               concatenated = excluded.concatenated
           """
+        case other => throw new IllegalArgumentException(s"Unsupported dialect [$other]")
       }
       val stmt = session
         .createStatement(stmtSql)

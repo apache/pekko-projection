@@ -19,7 +19,9 @@ import pekko.persistence.Persistence
 import pekko.persistence.r2dbc.ConnectionFactoryProvider
 import pekko.persistence.r2dbc.JournalSettings
 import pekko.persistence.r2dbc.internal.R2dbcExecutor
+import pekko.projection.r2dbc.internal.R2dbcProjectionImpl
 import pekko.projection.r2dbc.R2dbcProjectionSettings
+import com.typesafe.config.ConfigFactory
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.Suite
 import org.slf4j.LoggerFactory
@@ -37,10 +39,11 @@ trait TestDbLifecycle extends BeforeAndAfterAll { this: Suite =>
     R2dbcProjectionSettings(typedSystem.settings.config.getConfig(testConfigPath))
 
   lazy val r2dbcExecutor: R2dbcExecutor = {
-    new R2dbcExecutor(
+    R2dbcProjectionImpl.createR2dbcExecutor(
       ConnectionFactoryProvider(typedSystem).connectionFactoryFor(r2dbcProjectionSettings.useConnectionFactory),
-      LoggerFactory.getLogger(getClass),
-      r2dbcProjectionSettings.logDbCallsExceeding)(typedSystem.executionContext, typedSystem)
+      r2dbcProjectionSettings,
+      ConfigFactory.empty(),
+      LoggerFactory.getLogger(getClass))(typedSystem)
   }
 
   lazy val persistenceExt: Persistence = Persistence(typedSystem)
