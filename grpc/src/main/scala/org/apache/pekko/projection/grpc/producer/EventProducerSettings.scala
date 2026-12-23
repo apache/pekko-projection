@@ -13,6 +13,9 @@
 
 package org.apache.pekko.projection.grpc.producer
 
+import scala.concurrent.duration.FiniteDuration
+import scala.jdk.DurationConverters._
+
 import org.apache.pekko
 import pekko.actor.typed.ActorSystem
 import pekko.annotation.ApiMayChange
@@ -28,7 +31,8 @@ object EventProducerSettings {
     new EventProducerSettings(
       queryPluginId = config.getString("query-plugin-id"),
       transformationParallelism = config.getInt("transformation-parallelism"),
-      replayParallelism = config.getInt("filter.replay-parallelism"))
+      replayParallelism = config.getInt("filter.replay-parallelism"),
+      keepAliveInterval = config.getDuration("keep-alive-interval").toScala)
   }
 }
 
@@ -36,7 +40,8 @@ object EventProducerSettings {
 final class EventProducerSettings private (
     val queryPluginId: String,
     val transformationParallelism: Int,
-    val replayParallelism: Int) {
+    val replayParallelism: Int,
+    val keepAliveInterval: FiniteDuration) {
   require(transformationParallelism >= 1, "Configuration property [transformation-parallelism] must be >= 1.")
   require(replayParallelism >= 1, "Configuration property [replay-parallelism] must be >= 1.")
 
