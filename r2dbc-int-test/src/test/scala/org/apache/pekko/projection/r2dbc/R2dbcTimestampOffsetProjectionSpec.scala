@@ -30,6 +30,7 @@ import org.apache.pekko
 import pekko.Done
 import pekko.NotUsed
 import pekko.actor.testkit.typed.TestException
+import pekko.actor.testkit.typed.scaladsl.ActorTestKit
 import pekko.actor.testkit.typed.scaladsl.LogCapturing
 import pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import pekko.actor.typed.ActorRef
@@ -67,6 +68,7 @@ import pekko.projection.testkit.scaladsl.TestSourceProvider
 import pekko.stream.scaladsl.FlowWithContext
 import pekko.stream.scaladsl.Source
 import pekko.stream.testkit.TestSubscriber
+import com.typesafe.config.ConfigFactory
 import io.r2dbc.spi.R2dbcException
 import org.scalatest.wordspec.AnyWordSpecLike
 import org.slf4j.LoggerFactory
@@ -463,6 +465,58 @@ class R2dbcTimestampOffsetProjectionSpec
         // must be verified before the projection is stopped, because stopping it aborts the recovery
         // of the last event, and then the offset of the skipped event isn't stored
         offsetShouldBe(envelopes.last.offset)
+      }
+    }
+
+    List(false, true).foreach { grouped =>
+      val name = if (grouped) "grouped" else "exactly-once"
+      s"store offset of failing events when RecoveryStrategy.skip is defined in config for $name projection" in {
+        val pid = UUID.randomUUID().toString
+        val projectionId = genRandomProjectionId()
+        val envelopes = createEnvelopes(pid, 5)
+        val sourceProvider = createSourceProvider(envelopes)
+        val handled = new StringBuffer()
+
+        def process(envelope: EventEnvelope[String]): Future[Done] =
+          if (envelope.sequenceNr == 2 || envelope.sequenceNr == 5)
+            Future.failed(TestException(s"failed to process event '${envelope.sequenceNr}'"))
+          else {
+            handled.append(envelope.event).append("|")
+            Future.successful(Done)
+          }
+
+        // no withRecoveryStrategy
+        val projection =
+          if (grouped)
+            R2dbcProjection
+              .groupedWithin(
+                projectionId,
+                Some(settings),
+                sourceProvider,
+                handler = () => R2dbcHandler[Seq[EventEnvelope[String]]]((_, group) => process(group.head)))
+              .withGroup(1, 1.minute)
+          else
+            R2dbcProjection.exactlyOnce(
+              projectionId,
+              Some(settings),
+              sourceProvider,
+              handler = () => R2dbcHandler[EventEnvelope[String]]((_, envelope) => process(envelope)))
+
+        // the default recovery strategy is taken from the system that runs the projection
+        val skipTestKit = ActorTestKit(
+          "R2dbcTimestampOffsetProjectionSpec-skip",
+          ConfigFactory
+            .parseString("pekko.projection.recovery-strategy.strategy = skip")
+            .withFallback(system.settings.config))
+        try {
+          ProjectionTestKit(skipTestKit.system).run(projection) {
+            handled.toString shouldBe "e1|e3|e4|"
+            val reopened = createOffsetStore(projectionId, sourceProvider)
+            reopened.readOffset[TimestampOffset]().futureValue.map(_.timestamp) shouldBe Some(
+              envelopes.last.offset.asInstanceOf[TimestampOffset].timestamp)
+            reopened.storedSeqNr(pid) shouldBe 5L
+          }
+        } finally skipTestKit.shutdownTestKit()
       }
     }
 
