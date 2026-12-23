@@ -50,7 +50,7 @@ private[pekko] object ReplicationProjectionProviderAdapter {
       val javaProjection =
         provider.create(
           projectionId,
-          new ScalaBySlicesSourceProviderAdapter(providerWithSlices),
+          ScalaBySlicesSourceProviderAdapter(providerWithSlices),
           replicationFlow.asJava,
           system)
       javaProjection match {
