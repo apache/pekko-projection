@@ -43,6 +43,8 @@ object TestConfig {
             password = "yugabyte"
             database = "yugabyte"
           }
+          # Yugabyte can stall for a few seconds in CI, and the default of 3s is then too short for ProjectionTestKit.run
+          pekko.actor.testkit.typed.single-expect-default = 10s
           """)
       case "mysql" =>
         ConfigFactory.parseString("""

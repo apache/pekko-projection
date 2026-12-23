@@ -32,6 +32,7 @@ services:
                "--rpc_bind_addresses=yb-tserver-n1:9100",
                "--tserver_master_addrs=yb-master-n1:7100",
                "--ysql_sequence_cache_minval=1",
+               "--yb_enable_read_committed_isolation=true",
                "--yb_num_shards_per_tserver=1"]
     ports:
       - "9042:9042"
