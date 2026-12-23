@@ -187,8 +187,9 @@ message Offset {
   google.protobuf.Timestamp timestamp = 1;
   // Events with these sequence numbers for this timestamp have already been
   // processed and doesn't have to be emitted again.
-  // If empty it is assumed to be the persistence_id -> seq_nr of enclosing Event
-  // or FilteredEvent.
+  // In the offset of an Event or FilteredEvent, empty is assumed to be the
+  // persistence_id -> seq_nr of that enclosing message. In the offset of an
+  // InitReq there is no such default, and empty means that there are no seen events.
   repeated PersistenceIdSeqNr seen = 2;
 }
 

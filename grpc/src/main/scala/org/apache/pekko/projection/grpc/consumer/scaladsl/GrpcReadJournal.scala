@@ -115,13 +115,11 @@ object GrpcReadJournal {
   @InternalApi private[grpc] def timestampOffset(
       protoOffset: org.apache.pekko.projection.grpc.internal.proto.Offset,
       persistenceId: String,
-      seqNr: Long): TimestampOffset = {
-    val offset = timestampOffset(protoOffset)
-    if (offset.seen.isEmpty)
-      TimestampOffset(offset.timestamp, offset.readTimestamp, seen = Map(persistenceId -> seqNr))
+      seqNr: Long): TimestampOffset =
+    if (protoOffset.seen.isEmpty)
+      TimestampOffset(protoOffset.timestamp.get.asJavaInstant, Map(persistenceId -> seqNr))
     else
-      offset
-  }
+      timestampOffset(protoOffset)
 
   /**
    * Construct a gRPC read journal from configuration `pekko.projection.grpc.consumer`. The `stream-id` must

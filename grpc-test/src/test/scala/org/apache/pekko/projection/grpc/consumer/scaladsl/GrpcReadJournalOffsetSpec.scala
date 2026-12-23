@@ -40,13 +40,14 @@ class GrpcReadJournalOffsetSpec extends AnyWordSpecLike with Matchers {
       TimestampOffset(timestamp, Map("TestEntity|a" -> 17L))
     }
 
-    "keep the seen entries of the proto offset when present" in {
+    "keep the seen entries of the proto offset unchanged when present" in {
+      // without the enclosing event, so that adding it unconditionally would be detected
       val protoOffset = proto.Offset(
         Some(Timestamp(timestamp)),
-        seen = Seq(PersistenceIdSeqNr("TestEntity|a", 17L), PersistenceIdSeqNr("TestEntity|b", 3L)))
+        seen = Seq(PersistenceIdSeqNr("TestEntity|b", 3L)))
 
       GrpcReadJournal.timestampOffset(protoOffset, "TestEntity|a", 17L) shouldBe
-      TimestampOffset(timestamp, Map("TestEntity|a" -> 17L, "TestEntity|b" -> 3L))
+      TimestampOffset(timestamp, Map("TestEntity|b" -> 3L))
     }
   }
 }
