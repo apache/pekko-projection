@@ -777,7 +777,7 @@ private[projection] class R2dbcOffsetStore(
       logger.trace("Filtering out duplicate sequence number [{}] for pid [{}]", seqNr, pid)
       FutureDuplicate
     } else if (recordWithOffset.strictSeqNr) {
-      // strictSeqNr == true is for event sourced
+      // Check for gaps in ordinary event sequences.
       val prevSeqNr = currentInflight.getOrElse(pid, currentState.byPid.get(pid).map(_.seqNr).getOrElse(0L))
 
       def logUnexpected(): Unit = {
@@ -878,7 +878,8 @@ private[projection] class R2dbcOffsetStore(
         }
       }
     } else {
-      // strictSeqNr == false is for durable state where each revision might not be visible
+      // A snapshot represents state through its sequence number; durable-state queries may skip revisions.
+      // For either, only the latest sequence number needs to advance.
       val prevSeqNr = currentInflight.getOrElse(pid, currentState.byPid.get(pid).map(_.seqNr).getOrElse(0L))
       val ok = seqNr > prevSeqNr
 
@@ -1141,7 +1142,7 @@ private[projection] class R2dbcOffsetStore(
           RecordWithOffset(
             Record(slice, eventEnvelope.persistenceId, eventEnvelope.sequenceNr, timestampOffset.timestamp),
             timestampOffset,
-            strictSeqNr = true,
+            strictSeqNr = !EnvelopeOrigin.fromSnapshot(eventEnvelope),
             fromBacktracking = EnvelopeOrigin.fromBacktracking(eventEnvelope),
             fromPubSub = EnvelopeOrigin.fromPubSub(eventEnvelope)))
       case change: UpdatedDurableState[?] if change.offset.isInstanceOf[TimestampOffset] =>
