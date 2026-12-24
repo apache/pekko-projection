@@ -33,6 +33,7 @@ import pekko.projection.grpc.consumer.ConsumerFilter
 import pekko.projection.grpc.consumer.GrpcQuerySettings
 import pekko.projection.grpc.internal.proto
 import pekko.stream.KillSwitches
+import pekko.stream.scaladsl.Keep
 import pekko.stream.scaladsl.Sink
 import pekko.stream.scaladsl.Source
 import com.typesafe.config.ConfigFactory
@@ -112,6 +113,37 @@ class GrpcReadJournalFilterInitializationSpec
         killSwitch.shutdown()
         firstRun.futureValue shouldBe Done
         secondRun.futureValue shouldBe Done
+      } finally {
+        killSwitch.shutdown()
+        try journal.close().futureValue
+        finally binding.terminate(3.seconds).futureValue
+      }
+    }
+
+    "send the initial consumer filter from the settings in the first request" in {
+      val streamId = "initial-filter"
+      val initialRequests = createTestProbe[proto.StreamIn]()
+      val updates = createTestProbe[proto.StreamIn]()
+      val handler =
+        proto.EventProducerServiceHandler(new RecordingEventProducerService(initialRequests.ref, updates.ref))
+      val binding = Http().newServerAt("127.0.0.1", 0).bind(handler).futureValue
+      val journal = GrpcReadJournal(
+        GrpcQuerySettings(streamId).withInitialConsumerFilter(Vector(ConsumerFilter.ExcludeTags(Set("initial")))),
+        GrpcClientSettings.connectToServiceAt("127.0.0.1", binding.localAddress.getPort).withTls(false),
+        protobufDescriptors = Nil)
+
+      val killSwitch = KillSwitches.shared("initial-filter")
+      try {
+        val source = journal.eventsBySlices[String](streamId, 0, 1023, NoOffset)
+        // the filter remains when the stream is restarted
+        (1 to 2).foreach { _ =>
+          val (streamKillSwitch, done) =
+            source.viaMat(KillSwitches.single)(Keep.right).via(killSwitch.flow).toMat(Sink.ignore)(Keep.both).run()
+          initialRequests.receiveMessage().getInit.filter shouldBe Seq(
+            proto.FilterCriteria(proto.FilterCriteria.Message.ExcludeTags(proto.ExcludeTags(Seq("initial")))))
+          streamKillSwitch.shutdown()
+          done.futureValue shouldBe Done
+        }
       } finally {
         killSwitch.shutdown()
         try journal.close().futureValue

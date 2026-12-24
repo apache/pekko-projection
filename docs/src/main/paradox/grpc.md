@@ -191,7 +191,18 @@ The include criteria can be a combination of:
 * `IncludeRegexEntityIds` - include events for entities with entity ids matching the given regular expressions
 * `IncludeEntityIds` - include events for entities with the given entity ids
 
-The filter is updated with the @apidoc[ConsumerFilter] extension.
+#### Static consumer filters
+
+For a static filter that doesn't change during the life of the consumer, set an initial filter with
+`withInitialConsumerFilter` on the @apidoc[GrpcQuerySettings] that the `GrpcReadJournal` is created with.
+
+The criteria are added to the current filter for the `streamId` each time a `GrpcReadJournal` is created with these
+settings. If you also update the filter dynamically, criteria from the initial filter that you have removed are added
+again when another `GrpcReadJournal` is created.
+
+#### Dynamic consumer filters
+
+A filter that changes during the life of the consumer is updated with the @apidoc[ConsumerFilter] extension.
 
 Note that the `streamId` must match what is used when initializing the `GrpcReadJournal`, which by default is from
 the config property `pekko.projection.grpc.consumer.stream-id`.
