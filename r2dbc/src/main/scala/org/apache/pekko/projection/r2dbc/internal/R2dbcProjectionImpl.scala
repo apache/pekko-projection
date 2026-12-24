@@ -55,6 +55,7 @@ import pekko.projection.internal.GroupedCheckpoint
 import pekko.projection.internal.GroupedHandlerStrategy
 import pekko.projection.internal.GroupedHandlerWithRecovery
 import pekko.projection.internal.HandlerStrategy
+import pekko.projection.internal.HandlerWithSkip
 import pekko.projection.internal.InternalProjection
 import pekko.projection.internal.InternalProjectionState
 import pekko.projection.internal.ManagementState
@@ -304,8 +305,11 @@ private[projection] object R2dbcProjectionImpl {
       offsetStore: R2dbcOffsetStore,
       r2dbcExecutor: R2dbcExecutor)(implicit ec: ExecutionContext, system: ActorSystem[?]): () => Handler[Envelope] = {
     () =>
-      new AdaptedR2dbcHandler(handlerFactory()) {
+      new AdaptedR2dbcHandler(handlerFactory()) with InflightWhenSkipped[Envelope] {
+        override protected def inflightOffsetStore: R2dbcOffsetStore = offsetStore
+
         override def process(envelope: Envelope): Future[Done] = {
+          clearFailed()
           import R2dbcOffsetStore.Validation._
           offsetStore
             .validate(envelope)
@@ -316,12 +320,14 @@ private[projection] object R2dbcProjectionImpl {
                   FutureDone
                 } else {
                   loadEnvelope(envelope, sourceProvider).flatMap { loadedEnvelope =>
-                    r2dbcExecutor
-                      .withConnection("at-least-once handler") { conn =>
-                        // run users handler
-                        val session = new R2dbcSession(conn)
-                        delegate.process(session, loadedEnvelope)
-                      }
+                    trackFailed(loadedEnvelope) {
+                      r2dbcExecutor
+                        .withConnection("at-least-once handler") { conn =>
+                          // run users handler
+                          val session = new R2dbcSession(conn)
+                          delegate.process(session, loadedEnvelope)
+                        }
+                    }
                       .map { _ =>
                         offsetStore.addInflight(loadedEnvelope)
                         Done
@@ -348,8 +354,11 @@ private[projection] object R2dbcProjectionImpl {
       handlerFactory: () => Handler[Envelope],
       offsetStore: R2dbcOffsetStore)(implicit ec: ExecutionContext, system: ActorSystem[?]): () => Handler[Envelope] = {
     () =>
-      new AdaptedHandler(handlerFactory()) {
+      new AdaptedHandler(handlerFactory()) with InflightWhenSkipped[Envelope] {
+        override protected def inflightOffsetStore: R2dbcOffsetStore = offsetStore
+
         override def process(envelope: Envelope): Future[Done] = {
+          clearFailed()
           import R2dbcOffsetStore.Validation._
           offsetStore
             .validate(envelope)
@@ -360,8 +369,7 @@ private[projection] object R2dbcProjectionImpl {
                   FutureDone
                 } else {
                   loadEnvelope(envelope, sourceProvider).flatMap { loadedEnvelope =>
-                    delegate
-                      .process(loadedEnvelope)
+                    trackFailed(loadedEnvelope)(delegate.process(loadedEnvelope))
                       .map { _ =>
                         offsetStore.addInflight(loadedEnvelope)
                         Done
@@ -523,6 +531,37 @@ private[projection] object R2dbcProjectionImpl {
           s"Rejected envelope from backtracking, persistenceId [$pid], seqNr [$seqNr] due to unexpected sequence number.")
       case OffsetPidSeqNr(_, None) =>
         throw new RejectedEnvelope(s"Rejected envelope from backtracking.")
+    }
+  }
+
+  /**
+   * The offset of an envelope is only saved if it is inflight, and later envelopes for the same persistence id are
+   * rejected if there is a gap in the sequence numbers. An envelope that was accepted, but then skipped by the recovery
+   * strategy because the user handler failed, must therefore also be added as inflight.
+   *
+   * Envelopes that were rejected or could not be loaded are not added, because that would hide missing events.
+   */
+  private trait InflightWhenSkipped[Envelope] extends HandlerWithSkip {
+    // envelopes are processed one at a time, but not by the same thread
+    @volatile private var failed: Option[Envelope] = None
+
+    protected def inflightOffsetStore: R2dbcOffsetStore
+
+    protected def clearFailed(): Unit =
+      failed = None
+
+    protected def trackFailed(envelope: Envelope)(process: => Future[Done])(
+        implicit ec: ExecutionContext): Future[Done] =
+      // also covers that the user handler throws instead of returning a failed Future
+      Future.delegate(process).recoverWith {
+        case exc =>
+          failed = Some(envelope)
+          Future.failed(exc)
+      }
+
+    override def skipped(): Unit = {
+      failed.foreach(inflightOffsetStore.addInflight(_))
+      clearFailed()
     }
   }
 
