@@ -673,8 +673,13 @@ private[projection] class R2dbcProjectionImpl[Offset, Envelope](
 
     private val isExactlyOnceWithSkip: Boolean =
       offsetStrategy match {
-        case ExactlyOnce(Some(Skip)) | ExactlyOnce(Some(_: RetryAndSkip)) => true
-        case _                                                            => false
+        case ExactlyOnce(recoveryStrategyOpt) =>
+          // same fallback to the configured strategy as in InternalProjectionState
+          recoveryStrategyOpt.getOrElse(settings.recoveryStrategy) match {
+            case Skip | _: RetryAndSkip => true
+            case _                      => false
+          }
+        case _ => false
       }
 
     override def readPaused(): Future[Boolean] =
