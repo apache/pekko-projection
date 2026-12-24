@@ -248,10 +248,11 @@ Application level deduplication of idempotency may be needed if the Projection c
 ### Starting from snapshots
 
 With a snapshot-aware query plugin, a producer can emit a snapshot as a state-replacement event instead of
-sending the entity's full history. Enable this for an individual stream with
-`EventProducerSource.withStartingFromSnapshots` in Scala or Java. Supply a function that converts the
-snapshot to an event your consumer can use to initialize its state. The usual producer event transformation
-still applies, so keep the state-replacement event if later events depend on it.
+sending the entity's full history. Enable this for an individual stream with `withStartingFromSnapshots` on
+`EventProducerSource` in Scala or Java. Supply a function that converts the snapshot to a non-null event your
+consumer can use to initialize its state. The converted snapshot envelope is evaluated against any producer or
+consumer filter on the live stream (entity replays bypass those filters, as described in [Event replay](#event-replay))
+before the usual producer event transformation applies, so keep the state-replacement event if later events depend on it.
 
 The journal must support both snapshot-aware slice queries and snapshot-aware replay by persistence id.
 The journal decides which snapshot, if any, to start from, given the consumer's offset or requested sequence

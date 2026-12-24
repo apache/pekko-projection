@@ -56,8 +56,10 @@ import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 
 import java.time.Instant
+import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 import scala.util.Success
+import scala.util.control.NonFatal
 
 /**
  * INTERNAL API
@@ -66,6 +68,7 @@ import scala.util.Success
   val log: Logger =
     LoggerFactory.getLogger(classOf[EventProducerServiceImpl])
   private val futureDone = Future.successful(Done)
+  private val futureNone: Future[Option[Event]] = Future.successful(None)
 
   final case class StreamQueries(
       journal: ReadJournal,
@@ -77,12 +80,19 @@ import scala.util.Success
       live: Map[String, EventsBySliceQuery],
       replay: Map[String, CurrentEventsByPersistenceIdTypedQuery]): Map[String, StreamQueries] =
     sources.iterator.flatMap { source =>
+      require(
+        source.snapshotTransformation.isEmpty,
+        s"Stream [${source.streamId}] uses starting from snapshots and requires StreamQueries")
       val id = source.streamId
       live.get(id).map { q =>
+        val replayQuery = replay.getOrElse(
+          id,
+          throw new IllegalArgumentException(
+            s"No current events by persistence id query defined for stream id [$id]"))
         id -> StreamQueries(
           q,
           (min, max, offset) => q.eventsBySlices[Any](source.entityType, min, max, offset),
-          (pid, from) => replay(id).currentEventsByPersistenceIdTyped[Any](pid, from, Long.MaxValue))
+          (pid, from) => replayQuery.currentEventsByPersistenceIdTyped[Any](pid, from, Long.MaxValue))
       }
     }.toMap
 }
@@ -208,27 +218,28 @@ import scala.util.Success
 
       val eventsStreamOut: Flow[StreamIn, StreamOut, NotUsed] =
         eventsFlow.mapAsync(producerSource.settings.transformationParallelism) { env =>
-          import system.executionContext
           transformAndEncodeEvent(producerSource.transformation, env).map {
             case Some(event) =>
-              log.traceN(
-                "Emitting event from persistenceId [{}] with seqNr [{}], offset [{}], source [{}]",
-                env.persistenceId,
-                env.sequenceNr,
-                env.offset,
-                event.source)
+              if (log.isTraceEnabled)
+                log.traceN(
+                  "Emitting event from persistenceId [{}] with seqNr [{}], offset [{}], source [{}]",
+                  env.persistenceId,
+                  env.sequenceNr,
+                  env.offset,
+                  event.source)
               StreamOut(StreamOut.Message.Event(event))
             case None =>
-              log.traceN(
-                "Filtered event from persistenceId [{}] with seqNr [{}], offset [{}], source [{}]",
-                env.persistenceId,
-                env.sequenceNr,
-                env.offset,
-                env.source)
+              if (log.isTraceEnabled)
+                log.traceN(
+                  "Filtered event from persistenceId [{}] with seqNr [{}], offset [{}], source [{}]",
+                  env.persistenceId,
+                  env.sequenceNr,
+                  env.offset,
+                  env.source)
               StreamOut(
                 StreamOut.Message.FilteredEvent(
                   FilteredEvent(env.persistenceId, env.sequenceNr, env.slice, Some(protoOffset(env)), env.source)))
-          }
+          }(ExecutionContext.parasitic)
         }
 
       eventsStreamOut
@@ -240,10 +251,17 @@ import scala.util.Success
     env.offset match {
       case TimestampOffset(timestamp, _, seen) =>
         val protoTimestamp = Timestamp(timestamp)
-        val protoSeen = seen.iterator.map {
-          case (pid, seqNr) =>
-            PersistenceIdSeqNr(pid, seqNr)
-        }.toSeq
+        val protoSeen =
+          if (seen.isEmpty) Nil
+          else if (seen.size == 1) {
+            val entry = seen.head
+            PersistenceIdSeqNr(entry._1, entry._2) :: Nil
+          } else {
+            seen.iterator.map {
+              case (pid, seqNr) =>
+                PersistenceIdSeqNr(pid, seqNr)
+            }.toSeq
+          }
         Offset(Some(protoTimestamp), protoSeen)
       case other =>
         throw new IllegalArgumentException(s"Unexpected offset type [$other]")
@@ -251,48 +269,56 @@ import scala.util.Success
   }
 
   private def transformAndEncodeEvent(transformation: Transformation, env: EventEnvelope[?]): Future[Option[Event]] = {
-    env.eventOption match {
-      case Some(_) =>
-        import system.executionContext
-        val mappedFuture: Future[Option[Any]] = transformation(env.asInstanceOf[EventEnvelope[Any]])
-        def toEvent(transformedEvent: Any): Event = {
-          val protoEvent = protoAnySerialization.serialize(transformedEvent)
-          val metadata = env.eventMetadata.map(protoAnySerialization.serialize)
-          Event(
-            persistenceId = env.persistenceId,
-            seqNr = env.sequenceNr,
-            slice = env.slice,
-            offset = Some(protoOffset(env)),
-            payload = Some(protoEvent),
-            metadata = metadata,
-            source = env.source,
-            tags = env.tags.toSeq)
-        }
-        mappedFuture.value match {
-          case Some(Success(Some(transformedEvent))) => Future.successful(Some(toEvent(transformedEvent)))
-          case Some(Success(None))                   => Future.successful(None)
-          case _                                     => mappedFuture.map(_.map(toEvent))
-        }
-
-      case None =>
-        // Events from backtracking are lazily loaded via `loadEvent` if needed.
-        // Transformation and filter is done via `loadEvent` in that case.
-        Future.successful(
-          Some(
+    if (env.filtered) {
+      futureNone
+    } else {
+      env.eventOption match {
+        case Some(_) =>
+          import system.executionContext
+          val mappedFuture: Future[Option[Any]] = transformation(env.asInstanceOf[EventEnvelope[Any]])
+          def toEvent(transformedEvent: Any): Event = {
+            val protoEvent = protoAnySerialization.serialize(transformedEvent)
+            val metadata = env.eventMetadata.map(protoAnySerialization.serialize)
             Event(
               persistenceId = env.persistenceId,
               seqNr = env.sequenceNr,
               slice = env.slice,
               offset = Some(protoOffset(env)),
-              payload = None,
+              payload = Some(protoEvent),
+              metadata = metadata,
               source = env.source,
-              tags = env.tags.toSeq)))
+              tags = if (env.tags.isEmpty) Nil else env.tags.toSeq)
+          }
+          mappedFuture.value match {
+            case Some(Success(Some(transformedEvent))) =>
+              try Future.successful(Some(toEvent(transformedEvent)))
+              catch { case NonFatal(e) => Future.failed(e) }
+            case Some(Success(None)) => futureNone
+            case _                   => mappedFuture.map(_.map(toEvent))
+          }
+
+        case None =>
+          // Events from backtracking are lazily loaded via `loadEvent` if needed.
+          // Transformation and filter is done via `loadEvent` in that case.
+          try {
+            Future.successful(
+              Some(
+                Event(
+                  persistenceId = env.persistenceId,
+                  seqNr = env.sequenceNr,
+                  slice = env.slice,
+                  offset = Some(protoOffset(env)),
+                  payload = None,
+                  source = env.source,
+                  tags = if (env.tags.isEmpty) Nil else env.tags.toSeq)))
+          } catch { case NonFatal(e) => Future.failed(e) }
+      }
     }
   }
 
   override def eventTimestamp(req: EventTimestampRequest, metadata: Metadata): Future[EventTimestampResponse] = {
     intercept(req.streamId, metadata).flatMap { _ =>
-      val producerSource = streamIdToSourceMap(req.streamId)
+      val producerSource = eventProducerSourceFor(req.streamId)
       val entityTypeFromPid = PersistenceId.extractEntityType(req.persistenceId)
       if (entityTypeFromPid != producerSource.entityType) {
         throw new GrpcServiceException(Status.INVALID_ARGUMENT.withDescription(
@@ -328,18 +354,20 @@ import scala.util.Success
             .flatMap { env =>
               transformAndEncodeEvent(producerSource.transformation, env).map {
                 case Some(event) =>
-                  log.traceN(
-                    "Loaded event from persistenceId [{}] with seqNr [{}], offset [{}]",
-                    env.persistenceId,
-                    env.sequenceNr,
-                    env.offset)
+                  if (log.isTraceEnabled)
+                    log.traceN(
+                      "Loaded event from persistenceId [{}] with seqNr [{}], offset [{}]",
+                      env.persistenceId,
+                      env.sequenceNr,
+                      env.offset)
                   LoadEventResponse(LoadEventResponse.Message.Event(event))
                 case None =>
-                  log.traceN(
-                    "Filtered loaded event from persistenceId [{}] with seqNr [{}], offset [{}]",
-                    env.persistenceId,
-                    env.sequenceNr,
-                    env.offset)
+                  if (log.isTraceEnabled)
+                    log.traceN(
+                      "Filtered loaded event from persistenceId [{}] with seqNr [{}], offset [{}]",
+                      env.persistenceId,
+                      env.sequenceNr,
+                      env.offset)
                   LoadEventResponse(
                     LoadEventResponse.Message.FilteredEvent(
                       FilteredEvent(
@@ -348,7 +376,7 @@ import scala.util.Success
                         slice = env.slice,
                         offset = Some(protoOffset(env)),
                         source = env.source)))
-              }
+              }(ExecutionContext.parasitic)
             }
             .recoverWith {
               case e: NoSuchElementException =>

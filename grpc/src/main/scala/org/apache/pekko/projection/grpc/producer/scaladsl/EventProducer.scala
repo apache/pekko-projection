@@ -83,6 +83,7 @@ object EventProducer {
       private[pekko] val snapshotTransformation: Option[Any => Any]) {
     require(entityType.nonEmpty, "Entity type name must not be empty")
     require(streamId.nonEmpty, "Stream id must not be empty")
+    require(producerFilter ne null, "Producer filter must not be null")
 
     def withProducerFilter[Event](producerFilter: EventEnvelope[Event] => Boolean): EventProducerSource =
       new EventProducerSource(
@@ -95,21 +96,31 @@ object EventProducer {
 
     /**
      * Start live queries and entity replays from snapshots when they are available.
-     * The journal must implement the snapshot variants of both queries. The result of
-     * this function is an event that can initialize the consumer's state, and is then
-     * passed through this source's normal event transformation.
+     * The journal must implement the snapshot variants of both queries. The `transform`
+     * function must not be `null` and must return a non-null event that can initialize
+     * the consumer's state (use [[Transformation]] to omit events). On the live stream,
+     * the converted snapshot envelope is evaluated against any producer or consumer filter
+     * (entity replays bypass those filters) and then passed through this source's normal
+     * event transformation.
      *
      * @since 2.0.0
      */
     def withStartingFromSnapshots[Snapshot, Event](transform: Snapshot => Event): EventProducerSource = {
       require(transform ne null, "Snapshot transformation must not be null")
+      val nonNullTransform: Any => Any = { snapshot =>
+        val event = transform(snapshot.asInstanceOf[Snapshot])
+        if (event.asInstanceOf[AnyRef] eq null)
+          throw new NullPointerException(
+            "Snapshot transformation must not return null; use Transformation to omit events")
+        event
+      }
       new EventProducerSource(
         entityType,
         streamId,
         transformation,
         settings,
         producerFilter,
-        Some(transform.asInstanceOf[Any => Any]))
+        Some(nonNullTransform))
     }
 
   }

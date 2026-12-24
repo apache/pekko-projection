@@ -34,6 +34,7 @@ final class EventProducerSource private (
     val settings: EventProducerSettings,
     val producerFilter: Predicate[EventEnvelope[Any]],
     snapshotTransformation: Option[JFunction[Any, Any]]) {
+  require(producerFilter ne null, "Producer filter must not be null")
 
   def this(
       entityType: String,
@@ -58,8 +59,12 @@ final class EventProducerSource private (
 
   /**
    * Start live queries and entity replays from snapshots when they are available.
-   * The journal must implement the snapshot variants of both queries. The result of
-   * this function initializes the consumer's state after the normal event transformation.
+   * The journal must implement the snapshot variants of both queries. The `transform`
+   * function must not be `null` and must return a non-null event that can initialize
+   * the consumer's state (use [[Transformation]] to omit events). On the live stream,
+   * the converted snapshot envelope is evaluated against any producer or consumer filter
+   * (entity replays bypass those filters) and then passed through this source's normal
+   * event transformation.
    *
    * @since 2.0.0
    */
