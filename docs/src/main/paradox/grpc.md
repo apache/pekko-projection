@@ -245,6 +245,26 @@ pekko.projection.r2dbc.offset-store.time-window = 15 minutes
 
 Application level deduplication of idempotency may be needed if the Projection can't keep enough offsets in memory.
 
+### Starting from snapshots
+
+With a snapshot-aware query plugin, a producer can emit a snapshot as a state-replacement event instead of
+sending the entity's full history. Enable this for an individual stream with `withStartingFromSnapshots` on
+`EventProducerSource` in Scala or Java. Supply a function that converts the snapshot to a non-null event your
+consumer can use to initialize its state. The converted snapshot envelope is evaluated against any producer or
+consumer filter on the live stream (entity replays bypass those filters, as described in [Event replay](#event-replay))
+before the usual producer event transformation applies, so keep the state-replacement event if later events depend on it.
+
+The journal must support both snapshot-aware slice queries and snapshot-aware replay by persistence id.
+The journal decides which snapshot, if any, to start from, given the consumer's offset or requested sequence
+number. Enabling this on one stream does not change the behavior of the other streams on the producer.
+
+The R2DBC journal supports these queries when `pekko.persistence.r2dbc.query.start-from-snapshot.enabled` is `on`.
+The snapshot table must also have the columns that are described in the migration guide of Pekko Persistence R2DBC.
+
+Enable this only after the consumer and its offset store can handle the snapshot event and the resulting
+sequence-number jump. The R2DBC offset store used by this release can reject a snapshot whose sequence number
+skips events. Use a separate stream id for consumers that need the original event history.
+
 ## Sample projects
 
 Source code and build files for complete sample projects can be found in `apache/pekko-projection` GitHub repository.

@@ -23,12 +23,16 @@ import pekko.annotation.ApiMayChange
 import pekko.grpc.scaladsl.Metadata
 import pekko.http.scaladsl.model.HttpRequest
 import pekko.http.scaladsl.model.HttpResponse
+import pekko.persistence.query.Offset
 import pekko.persistence.query.PersistenceQuery
 import pekko.persistence.query.scaladsl.ReadJournal
 import pekko.persistence.query.typed.EventEnvelope
+import pekko.persistence.query.typed.scaladsl.CurrentEventsByPersistenceIdStartingFromSnapshotQuery
 import pekko.persistence.query.typed.scaladsl.CurrentEventsByPersistenceIdTypedQuery
 import pekko.persistence.query.typed.scaladsl.EventsBySliceQuery
+import pekko.persistence.query.typed.scaladsl.EventsBySliceStartingFromSnapshotsQuery
 import pekko.projection.grpc.internal.EventProducerServiceImpl
+import pekko.projection.grpc.internal.EventProducerServiceImpl.StreamQueries
 import pekko.projection.grpc.internal.proto.EventProducerServicePowerApiHandler
 import pekko.projection.grpc.producer.EventProducerSettings
 import pekko.projection.grpc.producer.javadsl.{ Transformation => JTransformation }
@@ -45,7 +49,7 @@ object EventProducer {
         streamId: String,
         transformation: Transformation,
         settings: EventProducerSettings): EventProducerSource =
-      new EventProducerSource(entityType, streamId, transformation, settings, _ => true)
+      new EventProducerSource(entityType, streamId, transformation, settings, _ => true, None)
 
     def apply[Event](
         entityType: String,
@@ -58,7 +62,8 @@ object EventProducer {
         streamId,
         transformation,
         settings,
-        producerFilter.asInstanceOf[EventEnvelope[Any] => Boolean])
+        producerFilter.asInstanceOf[EventEnvelope[Any] => Boolean],
+        None)
 
   }
 
@@ -74,9 +79,11 @@ object EventProducer {
       val streamId: String,
       val transformation: Transformation,
       val settings: EventProducerSettings,
-      val producerFilter: EventEnvelope[Any] => Boolean) {
+      val producerFilter: EventEnvelope[Any] => Boolean,
+      private[pekko] val snapshotTransformation: Option[Any => Any]) {
     require(entityType.nonEmpty, "Entity type name must not be empty")
     require(streamId.nonEmpty, "Stream id must not be empty")
+    require(producerFilter ne null, "Producer filter must not be null")
 
     def withProducerFilter[Event](producerFilter: EventEnvelope[Event] => Boolean): EventProducerSource =
       new EventProducerSource(
@@ -84,7 +91,37 @@ object EventProducer {
         streamId,
         transformation,
         settings,
-        producerFilter.asInstanceOf[EventEnvelope[Any] => Boolean])
+        producerFilter.asInstanceOf[EventEnvelope[Any] => Boolean],
+        snapshotTransformation)
+
+    /**
+     * Start live queries and entity replays from snapshots when they are available.
+     * The journal must implement the snapshot variants of both queries. The `transform`
+     * function must not be `null` and must return a non-null event that can initialize
+     * the consumer's state (use [[Transformation]] to omit events). On the live stream,
+     * the converted snapshot envelope is evaluated against any producer or consumer filter
+     * (entity replays bypass those filters) and then passed through this source's normal
+     * event transformation.
+     *
+     * @since 2.0.0
+     */
+    def withStartingFromSnapshots[Snapshot, Event](transform: Snapshot => Event): EventProducerSource = {
+      require(transform ne null, "Snapshot transformation must not be null")
+      val nonNullTransform: Any => Any = { snapshot =>
+        val event = transform(snapshot.asInstanceOf[Snapshot])
+        if (event.asInstanceOf[AnyRef] eq null)
+          throw new NullPointerException(
+            "Snapshot transformation must not return null; use Transformation to omit events")
+        event
+      }
+      new EventProducerSource(
+        entityType,
+        streamId,
+        transformation,
+        settings,
+        producerFilter,
+        Some(nonNullTransform))
+    }
 
   }
 
@@ -199,37 +236,49 @@ object EventProducer {
     EventProducerServicePowerApiHandler.partial(
       new EventProducerServiceImpl(
         system,
-        eventsBySlicesQueriesForStreamIds(sources, system),
-        currentEventsByPersistenceIdQueriesForStreamIds(sources, system),
+        streamQueriesForSources(sources, system),
         sources,
         interceptor))
   }
 
-  /**
-   * INTERNAL API
-   */
-  private[pekko] def eventsBySlicesQueriesForStreamIds(
+  /** Resolve query capabilities at service construction, not for each envelope. */
+  private[pekko] def streamQueriesForSources(
       sources: Set[EventProducerSource],
-      system: ActorSystem[?]): Map[String, EventsBySliceQuery] = {
-    queriesForStreamIds(sources, system).map {
-      case (streamId, q: EventsBySliceQuery) => streamId -> q
-      case (_, other)                        =>
-        throw new IllegalArgumentException(s"Expected EventsBySliceQuery but was [${other.getClass.getName}]")
-    }
-  }
+      system: ActorSystem[?]): Map[String, StreamQueries] = {
+    val journals = queriesForStreamIds(sources, system)
+    sources.iterator.map { source =>
+      val journal = journals(source.streamId)
+      def required[Query <: ReadJournal: ClassTag]: Query = journal match {
+        case q: Query => q
+        case _        =>
+          val expected = implicitly[ClassTag[Query]].runtimeClass.getSimpleName
+          throw new IllegalArgumentException(
+            s"Query plugin [${source.settings.queryPluginId}] for stream [${source.streamId}] " +
+            s"must implement [$expected], but was [${journal.getClass.getName}]")
+      }
 
-  /**
-   * INTERNAL API
-   */
-  private[pekko] def currentEventsByPersistenceIdQueriesForStreamIds(
-      sources: Set[EventProducerSource],
-      system: ActorSystem[?]): Map[String, CurrentEventsByPersistenceIdTypedQuery] = {
-    queriesForStreamIds(sources, system).map {
-      case (streamId, q: CurrentEventsByPersistenceIdTypedQuery) => streamId -> q
-      case (_, other)                                            =>
-        throw new IllegalArgumentException(
-          s"Expected CurrentEventsByPersistenceIdQuery but was [${other.getClass.getName}]")
-    }
+      val queries = source.snapshotTransformation match {
+        case None =>
+          val live = required[EventsBySliceQuery]
+          val replay = required[CurrentEventsByPersistenceIdTypedQuery]
+          StreamQueries(
+            journal,
+            (minSlice: Int, maxSlice: Int, offset: Offset) =>
+              live.eventsBySlices[Any](source.entityType, minSlice, maxSlice, offset),
+            (pid: String, fromSeqNr: Long) =>
+              replay.currentEventsByPersistenceIdTyped[Any](pid, fromSeqNr, Long.MaxValue))
+        case Some(transform) =>
+          val live = required[EventsBySliceStartingFromSnapshotsQuery]
+          val replay = required[CurrentEventsByPersistenceIdStartingFromSnapshotQuery]
+          StreamQueries(
+            journal,
+            (minSlice: Int, maxSlice: Int, offset: Offset) =>
+              live.eventsBySlicesStartingFromSnapshots(source.entityType, minSlice, maxSlice, offset, transform),
+            (pid: String, fromSeqNr: Long) =>
+              replay.currentEventsByPersistenceIdStartingFromSnapshot(pid, fromSeqNr, Long.MaxValue, transform))
+      }
+      source.streamId -> queries
+    }.toMap
   }
 
   private def queriesForStreamIds(
