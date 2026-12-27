@@ -35,6 +35,7 @@
 * [Testing](testing.md)
 * [Classic](classic.md)
 * [Release Notes](release-notes/index.md)
+* [Migration Guides](migration-guides.md)
 * [License Report](license-report.md)
 * [Snapshots](snapshots.md)
 
