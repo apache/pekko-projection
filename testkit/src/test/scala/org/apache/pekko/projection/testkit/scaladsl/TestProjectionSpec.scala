@@ -19,6 +19,7 @@ import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 import scala.concurrent.Promise
 import scala.concurrent.duration._
+import scala.util.Try
 
 import org.apache.pekko
 import pekko.Done
@@ -138,6 +139,42 @@ class TestProjectionSpec extends ScalaTestWithActorTestKit with LogCapturing wit
         sink.request(1).expectComplete()
       }
       store.allOffsets().map(_._2) shouldBe List(4, 3)
+    }
+
+    "not process more envelopes than without a pending initial offset write" in {
+      def processedOnFirstRequest(initialSave: Future[Done])(completeSave: => Unit): Int = {
+        val processed = createTestProbe[Int]()
+        val sourceProvider = TestSourceProvider(Source(4 to 100), (i: Int) => i)
+          .withStartSourceFrom((last, current) => current <= last)
+        val projection = TestProjection(
+          projectionId,
+          sourceProvider,
+          () =>
+            new Handler[Int] {
+              override def process(envelope: Int): Future[Done] = {
+                processed.ref ! envelope
+                Future.successful(Done)
+              }
+            }).withStartOffset(3).withOffsetStoreFactory(() => new DeferredInitialOffsetStore(initialSave))
+
+        val sink = projection.mappedSource().runWith(TestSink[Done]())
+        try {
+          sink.request(1)
+          completeSave
+          sink.expectNext(Done)
+          // the stages of the core stream may process a few envelopes ahead of the demand
+          processed.receiveMessages(1)
+          Iterator
+            .continually(Try(processed.receiveMessage(300.millis)))
+            .takeWhile(_.isSuccess)
+            .size + 1
+        } finally sink.cancel()
+      }
+
+      val initialSave = Promise[Done]()
+      val withoutPendingWrite = processedOnFirstRequest(Future.successful(Done))(())
+      val withPendingWrite = processedOnFirstRequest(initialSave.future)(initialSave.success(Done))
+      withPendingWrite shouldBe withoutPendingWrite
     }
 
     for (terminate <- List("stopped", "cancelled")) {

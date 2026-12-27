@@ -186,7 +186,8 @@ private[projection] class TestInternalProjectionState[Offset, Envelope](
             val next =
               if (prefix.nonEmpty) super.mappedSource()
               else Source.empty[Done].mapMaterializedValue(_ => Future.successful(Done))
-            Flow[Done].concatMat(next)(Keep.right)
+            // Not concatMat, which prefetches an element from the core stream before there is demand for it.
+            Flow[Done].concatLazyMat(next)(Keep.right)
           }(Keep.right)
           .addAttributes(Attributes(Attributes.NestedMaterializationCancellationPolicy.EagerCancellation))
 
