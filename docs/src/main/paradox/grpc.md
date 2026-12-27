@@ -300,8 +300,9 @@ The R2DBC journal supports these queries when `pekko.persistence.r2dbc.query.sta
 The snapshot table must also have the columns that are described in the migration guide of Pekko Persistence R2DBC.
 
 Enable this only after the consumer and its offset store can handle the snapshot event and the resulting
-sequence-number jump. The R2DBC offset store used by this release can reject a snapshot whose sequence number
-skips events. Use a separate stream id for consumers that need the original event history.
+sequence-number jump. The R2DBC projection offset store accepts these snapshots, even when their sequence numbers
+skip earlier events. If the consumer uses another offset store, check that it accepts such snapshots. Use a separate
+stream id for consumers that need the original event history.
 
 ## Sample projects
 
