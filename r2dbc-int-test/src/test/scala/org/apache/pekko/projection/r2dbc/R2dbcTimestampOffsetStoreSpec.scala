@@ -89,7 +89,7 @@ class R2dbcTimestampOffsetStoreSpec
       Some(new TestTimestampSourceProvider(0, persistenceExt.numberOfSlices - 1, eventTimestampQueryClock)),
       system,
       customSettings,
-      r2dbcExecutor)
+      r2dbcExecutor)(databaseExecutionContext)
 
   def createEnvelope(pid: Pid, seqNr: SeqNr, timestamp: Instant, event: String): EventEnvelope[String] = {
     val entityType = PersistenceId.extractEntityType(pid)
@@ -315,7 +315,7 @@ class R2dbcTimestampOffsetStoreSpec
           Some(new TestTimestampSourceProvider(0, persistenceExt.numberOfSlices - 1, clock)),
           system,
           settings,
-          r2dbcExecutor)
+          r2dbcExecutor)(databaseExecutionContext)
 
       tick()
       val offset1 = TimestampOffset(clock.instant(), Map(p1 -> 3L))
@@ -336,7 +336,7 @@ class R2dbcTimestampOffsetStoreSpec
           Some(new TestTimestampSourceProvider(0, 511, clock)),
           system,
           settings,
-          r2dbcExecutor)
+          r2dbcExecutor)(databaseExecutionContext)
       offsetStore1.readOffset().futureValue
       offsetStore1.getState().byPid.keySet shouldBe Set(p1, p2)
 
@@ -346,7 +346,7 @@ class R2dbcTimestampOffsetStoreSpec
           Some(new TestTimestampSourceProvider(512, 1023, clock)),
           system,
           settings,
-          r2dbcExecutor)
+          r2dbcExecutor)(databaseExecutionContext)
       offsetStore2.readOffset().futureValue
       offsetStore2.getState().byPid.keySet shouldBe Set(p3, p4)
     }
@@ -1011,7 +1011,7 @@ class R2dbcTimestampOffsetStoreSpec
           Some(new TestTimestampSourceProvider(0, persistenceExt.numberOfSlices - 1, clock)),
           system,
           deleteSettings,
-          r2dbcExecutor) {
+          r2dbcExecutor)(databaseExecutionContext) {
           override def deleteOldTimestampOffsets(): Future[Long] = {
             deleteProbe.ref ! Done
             super.deleteOldTimestampOffsets()
@@ -1102,13 +1102,13 @@ class R2dbcTimestampOffsetStoreSpec
         Some(new TestTimestampSourceProvider(512, 767, clock)),
         system,
         settings,
-        r2dbcExecutor)
+        r2dbcExecutor)(databaseExecutionContext)
       val offsetStore2 = R2dbcOffsetStore.fromConfig(
         projectionId2,
         Some(new TestTimestampSourceProvider(768, 1023, clock)),
         system,
         settings,
-        r2dbcExecutor)
+        r2dbcExecutor)(databaseExecutionContext)
 
       val p1 = "p500" // slice 645
       val p2 = "p863" // slice 645
@@ -1131,7 +1131,7 @@ class R2dbcTimestampOffsetStoreSpec
         Some(new TestTimestampSourceProvider(512, 1023, clock)),
         system,
         settings,
-        r2dbcExecutor)
+        r2dbcExecutor)(databaseExecutionContext)
 
       // this will load from database
       val offset = TimestampOffset.toTimestampOffset(offsetStore3.readOffset[TimestampOffset]().futureValue.get)

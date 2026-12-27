@@ -63,14 +63,16 @@ object R2dbcSession {
       connectionFactoryConfigPath: Option[String],
       fun: R2dbcSession => Future[A]): Future[A] =
     try {
-      val projectionSettings = R2dbcProjectionSettings(system)
+      val defaultSettings = R2dbcProjectionSettings(system)
       val settings =
-        connectionFactoryConfigPath.fold(projectionSettings)(projectionSettings.withUseConnectionFactory)
+        connectionFactoryConfigPath.fold(defaultSettings)(path => defaultSettings.withUseConnectionFactory(path))
       val connectionFactory = ConnectionFactoryProvider(system).connectionFactoryFor(settings.useConnectionFactory)
       val r2dbcExecutor =
         R2dbcProjectionImpl.createR2dbcExecutor(connectionFactory, settings, ConfigFactory.empty(), log)(system)
+      val databaseExecutionContext =
+        R2dbcProjectionImpl.databaseExecutionContext(settings, ConfigFactory.empty())(system)
       r2dbcExecutor.withConnection("R2dbcSession") { connection =>
-        fun(new R2dbcSession(connection)(system.executionContext, system))
+        fun(new R2dbcSession(connection)(databaseExecutionContext, system))
       }
     } catch {
       // config errors are reported as a failed Future, also for javadsl callers using the CompletionStage
