@@ -27,7 +27,6 @@ import pekko.actor.typed.scaladsl.ActorContext
 import pekko.actor.typed.scaladsl.Behaviors
 import pekko.annotation.InternalApi
 import pekko.projection.grpc.consumer.ConsumerFilter
-import pekko.projection.grpc.consumer.ConsumerFilter.ConsumerFilterSettings
 import pekko.util.Timeout
 
 /**
@@ -44,12 +43,22 @@ import pekko.util.Timeout
 
   private final case class Subscriber(streamId: String, ref: ActorRef[SubscriberCommand])
 
-  def apply(settings: ConsumerFilterSettings): Behavior[Command] = {
+  /**
+   * Creates the behavior of the store for a stream id. The second parameter is where the store sends
+   * the filter after it has been updated.
+   */
+  type StoreFactory = (String, ActorRef[FilterUpdated]) => Behavior[ConsumerFilterStore.Command]
+
+  def apply(settings: ConsumerFilterSettings): Behavior[Command] =
     Behaviors.setup { context =>
-      new ConsumerFilterRegistry(context, settings).behavior(Map.empty, Map.empty)
+      val system = context.system
+      apply((streamId, notifyUpdatesTo) => ConsumerFilterStore(system, settings, streamId, notifyUpdatesTo))
     }
 
-  }
+  def apply(storeFactory: StoreFactory): Behavior[Command] =
+    Behaviors.setup { context =>
+      new ConsumerFilterRegistry(context, storeFactory).behavior(Map.empty, Map.empty)
+    }
 
 }
 
@@ -58,7 +67,7 @@ import pekko.util.Timeout
  */
 @InternalApi private[pekko] class ConsumerFilterRegistry(
     context: ActorContext[ConsumerFilter.Command],
-    settings: ConsumerFilterSettings) {
+    storeFactory: ConsumerFilterRegistry.StoreFactory) {
   import ConsumerFilter._
   import ConsumerFilterRegistry._
 
@@ -70,9 +79,7 @@ import pekko.util.Timeout
       stores.get(streamId) match {
         case Some(store) => store
         case None        =>
-          context.spawn(
-            ConsumerFilterStore(context.system, settings, streamId, context.self),
-            URLEncoder.encode(streamId, StandardCharsets.UTF_8.name))
+          context.spawn(storeFactory(streamId, context.self), URLEncoder.encode(streamId, StandardCharsets.UTF_8.name))
       }
     }
 
@@ -148,16 +155,10 @@ import pekko.util.Timeout
               behavior(newSubscribers, stores)
 
             case SubscriberTerminated(subscriber) =>
-              val streamId = subscriber.streamId
-              val newSubscribers = subscribers - subscriber
-              val newStores =
-                if (stores.contains(streamId) && !newSubscribers.exists { case (sub, _) => sub.streamId == streamId }) {
-                  // no more subscribers of the streamId, we can stop the store
-                  context.stop(stores(streamId))
-                  stores - streamId
-                } else
-                  stores
-              behavior(newSubscribers, newStores)
+              // The store is kept when there are no more subscribers of the streamId. Stopping it would drop
+              // commands that have already been sent to it, and the stream may be restarted before the store
+              // has terminated. There is at most one store for each streamId.
+              behavior(subscribers - subscriber, stores)
           }
 
         case unknown: Command =>
