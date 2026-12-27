@@ -75,8 +75,6 @@ object Dependencies {
     val r2dbcPostgres = "org.postgresql" % "r2dbc-postgresql" % "1.1.4.RELEASE"
     val r2dbcMysql = "io.asyncer" % "r2dbc-mysql" % "1.4.3"
     val r2dbcH2 = "io.r2dbc" % "r2dbc-h2" % "1.1.0.RELEASE" // ApacheV2
-    // the H2 version that pekko-persistence-r2dbc is built against
-    val h2R2dbc = "com.h2database" % "h2" % "2.5.252" // EPL 1.0 or MPL 2.0
   }
 
   object Test {
@@ -123,7 +121,6 @@ object Dependencies {
     val r2dbcPostgres = Compile.r2dbcPostgres % "test"
     val r2dbcMysql = Compile.r2dbcMysql % "test"
     val r2dbcH2 = Compile.r2dbcH2 % "test"
-    val h2R2dbc = Compile.h2R2dbc % "test"
   }
 
   object Examples {
@@ -292,7 +289,8 @@ object Dependencies {
       Test.r2dbcPostgres,
       Test.r2dbcMysql,
       Test.r2dbcH2,
-      Test.h2R2dbc,
+      // the H2 version that pekko-persistence-r2dbc is built against; EPL 1.0 or MPL 2.0
+      Test.h2Driver,
       Test.pekkoSerializationJackson,
       Test.pekkoDiscovery,
       Test.pekkoDistributedData,

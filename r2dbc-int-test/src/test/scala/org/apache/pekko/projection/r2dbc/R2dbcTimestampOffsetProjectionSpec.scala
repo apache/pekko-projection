@@ -1276,7 +1276,8 @@ class R2dbcTimestampOffsetProjectionSpec
             processed.get() shouldBe 0
             reported.get() shouldBe 0
             val reopened =
-              R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, txSettings, r2dbcExecutor)
+              R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, txSettings, r2dbcExecutor)(
+                databaseExecutionContext)
             reopened.readOffset[TimestampOffset]().futureValue shouldBe None
           } finally {
             r2dbcExecutor

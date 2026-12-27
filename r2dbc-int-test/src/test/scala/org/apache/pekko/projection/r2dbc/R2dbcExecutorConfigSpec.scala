@@ -92,8 +92,8 @@ class R2dbcExecutorConfigSpec
           ProjectionId("name", "key"),
           sourceProvider = None,
           settings.withDialect(Dialect.Oracle),
-          connectionFactory = null,
-          ConfigFactory.empty())
+          r2dbcExecutor = null,
+          databaseExecutionContext = system.executionContext)
       }
       exception.getMessage should include("[Oracle] is not supported")
     }
