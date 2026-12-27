@@ -13,6 +13,9 @@
 
 package org.apache.pekko.projection.grpc.consumer
 
+import scala.collection.immutable
+import scala.jdk.CollectionConverters._
+
 import org.apache.pekko
 import pekko.actor.ClassicActorSystemProvider
 import pekko.annotation.ApiMayChange
@@ -40,7 +43,6 @@ object GrpcQuerySettings {
       "Configuration property [stream-id] must be an id exposed by the producing side but was undefined on the consuming side.")
 
     val additionalHeaders: Option[Metadata] = {
-      import scala.jdk.CollectionConverters._
       val map = config.getConfig("additional-request-headers").root.unwrapped.asScala.toMap.map {
         case (k, v) => k -> v.toString
       }
@@ -55,7 +57,7 @@ object GrpcQuerySettings {
             .build())
     }
 
-    new GrpcQuerySettings(streamId, additionalHeaders)
+    new GrpcQuerySettings(streamId, additionalHeaders, initialConsumerFilter = Vector.empty)
   }
 
   /**
@@ -76,7 +78,7 @@ object GrpcQuerySettings {
    * @param streamId The stream id to consume. It is exposed by the producing side.
    */
   def apply(streamId: String): GrpcQuerySettings = {
-    new GrpcQuerySettings(streamId, additionalRequestMetadata = None)
+    new GrpcQuerySettings(streamId, additionalRequestMetadata = None, initialConsumerFilter = Vector.empty)
   }
 
   /**
@@ -85,12 +87,16 @@ object GrpcQuerySettings {
    * @param streamId The stream id to consume. It is exposed by the producing side.
    */
   def create(streamId: String): GrpcQuerySettings = {
-    new GrpcQuerySettings(streamId, additionalRequestMetadata = None)
+    new GrpcQuerySettings(streamId, additionalRequestMetadata = None, initialConsumerFilter = Vector.empty)
   }
 }
 
 @ApiMayChange
-final class GrpcQuerySettings private (val streamId: String, val additionalRequestMetadata: Option[Metadata]) {
+final class GrpcQuerySettings private (
+    val streamId: String,
+    val additionalRequestMetadata: Option[Metadata],
+    /** @since 2.0.0 */
+    val initialConsumerFilter: immutable.Seq[ConsumerFilter.FilterCriteria]) {
   require(
     streamId != "",
     "streamId must be an id exposed by the producing side but was undefined on the consuming side.")
@@ -99,6 +105,33 @@ final class GrpcQuerySettings private (val streamId: String, val additionalReque
    * Additional request metadata, for authentication/authorization of the request on the remote side.
    */
   def withAdditionalRequestMetadata(metadata: Metadata): GrpcQuerySettings =
-    new GrpcQuerySettings(streamId, Option(metadata))
+    copy(additionalRequestMetadata = Option(metadata))
+
+  /**
+   * Scala API: Set the initial consumer filter to use for events. Should only be used for static, up front consumer
+   * filters. The criteria are added to the current filter of the stream id each time a `GrpcReadJournal` is created
+   * with these settings, so criteria that have been removed with [[ConsumerFilter]] in the meantime are added again.
+   *
+   * @since 2.0.0
+   */
+  def withInitialConsumerFilter(
+      initialConsumerFilter: immutable.Seq[ConsumerFilter.FilterCriteria]): GrpcQuerySettings =
+    copy(initialConsumerFilter = initialConsumerFilter)
+
+  /**
+   * Java API: Set the initial consumer filter to use for events. Should only be used for static, up front consumer
+   * filters. The criteria are added to the current filter of the stream id each time a `GrpcReadJournal` is created
+   * with these settings, so criteria that have been removed with [[ConsumerFilter]] in the meantime are added again.
+   *
+   * @since 2.0.0
+   */
+  def withInitialConsumerFilter(
+      initialConsumerFilter: java.util.List[? <: ConsumerFilter.FilterCriteria]): GrpcQuerySettings =
+    copy(initialConsumerFilter = initialConsumerFilter.asScala.toVector)
+
+  private def copy(
+      additionalRequestMetadata: Option[Metadata] = additionalRequestMetadata,
+      initialConsumerFilter: immutable.Seq[ConsumerFilter.FilterCriteria] = initialConsumerFilter): GrpcQuerySettings =
+    new GrpcQuerySettings(streamId, additionalRequestMetadata, initialConsumerFilter)
 
 }
