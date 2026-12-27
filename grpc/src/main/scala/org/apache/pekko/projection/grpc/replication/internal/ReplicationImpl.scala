@@ -85,7 +85,6 @@ private[pekko] object ReplicationImpl {
    */
   def grpcReplication[Command, Event, State](
       settings: ReplicationSettings[Command],
-      producerFilter: EventEnvelope[Event] => Boolean,
       replicatedEntity: ReplicatedEntity[Command])(implicit system: ActorSystem[?]): ReplicationImpl[Command] = {
     require(
       system.classicSystem.asInstanceOf[ExtendedActorSystem].provider.isInstanceOf[ClusterActorRefProvider],
@@ -97,7 +96,7 @@ private[pekko] object ReplicationImpl {
       settings.streamId,
       Transformation.identity,
       settings.eventProducerSettings,
-      producerFilter.asInstanceOf[EventEnvelope[Any] => Boolean])
+      settings.producerFilter)
       .withReplicatedEventOriginFilter(new EventOriginFilter(settings.selfReplicaId))
 
     val sharding = ClusterSharding(system)
@@ -130,7 +129,8 @@ private[pekko] object ReplicationImpl {
     val sliceRanges = Persistence(system).sliceRanges(remoteReplica.numberOfConsumers)
 
     val grpcQuerySettings = {
-      val s = GrpcQuerySettings(settings.streamId)
+      // the read journal adds the initial filter to the consumer filter of the stream when it is created below
+      val s = GrpcQuerySettings(settings.streamId).withInitialConsumerFilter(settings.initialConsumerFilter)
       remoteReplica.additionalQueryRequestMetadata.fold(s)(s.withAdditionalRequestMetadata)
     }
     val replicaInfo = ReplicaInfo(settings.selfReplicaId.id, settings.otherReplicas.toSeq.map(_.replicaId.id))

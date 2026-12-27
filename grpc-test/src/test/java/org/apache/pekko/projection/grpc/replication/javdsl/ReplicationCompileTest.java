@@ -29,6 +29,7 @@ import org.apache.pekko.persistence.query.typed.EventEnvelope;
 import org.apache.pekko.persistence.typed.ReplicaId;
 import org.apache.pekko.projection.ProjectionContext;
 import org.apache.pekko.projection.ProjectionId;
+import org.apache.pekko.projection.grpc.consumer.ConsumerFilter;
 import org.apache.pekko.projection.grpc.producer.EventProducerSettings;
 import org.apache.pekko.projection.grpc.producer.javadsl.EventProducer;
 import org.apache.pekko.projection.grpc.producer.javadsl.EventProducerSource;
@@ -45,9 +46,11 @@ import org.apache.pekko.stream.javadsl.FlowWithContext;
 
 import java.time.Duration;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Predicate;
 
 public class ReplicationCompileTest {
   interface MyCommand {}
@@ -115,8 +118,19 @@ public class ReplicationCompileTest {
                 projectionProvider)
             .configureEntity(entity -> entity.withRole("entities"));
 
+    // filters, with pretyped arguments of a supertype and a subtype
+    Predicate<Object> producerFilter = envelope -> true;
+    List<ConsumerFilter.IncludeTopics> initialConsumerFilter =
+        List.of(new ConsumerFilter.IncludeTopics(Set.of("shop/+/cart")));
+    ReplicationSettings<MyCommand> settingsWithFilters =
+        settings
+            .<String>withProducerFilter(producerFilter)
+            .<String>withProducerFilter(envelope -> envelope.getTags().contains("replicate"))
+            .withProducerFilterTopicExpression("shop/#")
+            .withInitialConsumerFilter(initialConsumerFilter);
+
     Replication<MyCommand> replication =
-        Replication.grpcReplication(settings, MyReplicatedBehavior::create, system);
+        Replication.grpcReplication(settingsWithFilters, MyReplicatedBehavior::create, system);
 
     // bind a single handler endpoint
     Function<HttpRequest, CompletionStage<HttpResponse>> handler =

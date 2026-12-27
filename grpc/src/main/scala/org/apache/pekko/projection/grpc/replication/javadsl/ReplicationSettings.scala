@@ -22,7 +22,10 @@ import pekko.cluster.sharding.typed.ShardingEnvelope
 import pekko.cluster.sharding.typed.javadsl.Entity
 import pekko.cluster.sharding.typed.javadsl.EntityTypeKey
 import pekko.grpc.GrpcClientSettings
+import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.typed.ReplicaId
+import pekko.projection.grpc.consumer.ConsumerFilter
+import pekko.projection.grpc.internal.TopicFilter
 import pekko.projection.grpc.producer.EventProducerSettings
 import pekko.projection.grpc.producer.javadsl.EventProducerInterceptor
 import pekko.projection.grpc.replication.internal.ReplicaImpl
@@ -31,7 +34,10 @@ import pekko.projection.grpc.replication.scaladsl.{ ReplicationSettings => SRepl
 import com.typesafe.config.Config
 
 import java.time.Duration
+import java.util.Collections
 import java.util.Optional
+import java.util.function.Predicate
+import java.util.{ List => JList }
 import java.util.{ Set => JSet }
 
 import scala.jdk.DurationConverters._
@@ -78,7 +84,9 @@ object ReplicationSettings {
       parallelUpdates,
       replicationProjectionProvider,
       Optional.empty(),
-      identity)
+      identity,
+      producerFilter = _ => true,
+      initialConsumerFilter = Collections.emptyList())
   }
 
   /**
@@ -128,7 +136,9 @@ object ReplicationSettings {
       parallelUpdates = config.getInt("parallel-updates"),
       replicationProjectionProvider = replicationProjectionProvider,
       Optional.empty(),
-      identity)
+      identity,
+      producerFilter = _ => true,
+      initialConsumerFilter = Collections.emptyList())
   }
 }
 
@@ -149,7 +159,9 @@ final class ReplicationSettings[Command] private (
     val eventProducerInterceptor: Optional[EventProducerInterceptor],
     val configureEntity: java.util.function.Function[
       Entity[Command, ShardingEnvelope[Command]],
-      Entity[Command, ShardingEnvelope[Command]]]) {
+      Entity[Command, ShardingEnvelope[Command]]],
+    val producerFilter: Predicate[EventEnvelope[Any]],
+    val initialConsumerFilter: JList[ConsumerFilter.FilterCriteria]) {
 
   def withSelfReplicaId(selfReplicaId: ReplicaId): ReplicationSettings[Command] =
     copy(selfReplicaId = selfReplicaId)
@@ -197,6 +209,38 @@ final class ReplicationSettings[Command] private (
         Entity[Command, ShardingEnvelope[Command]]]): ReplicationSettings[Command] =
     copy(configureEntity = configure)
 
+  /**
+   * Only emit the events that match the `producerFilter` predicate to the other replicas, for example based on tags.
+   * This replaces any previous producer filter.
+   *
+   * @since 2.0.0
+   */
+  def withProducerFilter[Event](producerFilter: Predicate[? >: EventEnvelope[Event]]): ReplicationSettings[Command] =
+    copy(producerFilter = producerFilter.asInstanceOf[Predicate[EventEnvelope[Any]]])
+
+  /**
+   * Only emit the events that match the topic expression to the other replicas. The topic of an event is defined
+   * by a tag with the `topic-tag-prefix` of the `eventProducerSettings`. Set those settings before calling this
+   * method, because the prefix is read when the filter is created. This replaces any previous producer filter.
+   *
+   * @since 2.0.0
+   */
+  def withProducerFilterTopicExpression(topicExpression: String): ReplicationSettings[Command] = {
+    val topicFilter = TopicFilter(topicExpression, eventProducerSettings.topicTagPrefix)
+    withProducerFilter[Any](env => topicFilter(env))
+  }
+
+  /**
+   * Set the initial consumer filter to use for events from the other replicas. Only use this for static, up front
+   * consumer filters. If the consumer filter is also updated dynamically, criteria of this initial filter that
+   * have been removed are added again when the replication is started.
+   *
+   * @since 2.0.0
+   */
+  def withInitialConsumerFilter(
+      initialConsumerFilter: JList[? <: ConsumerFilter.FilterCriteria]): ReplicationSettings[Command] =
+    copy(initialConsumerFilter = JList.copyOf[ConsumerFilter.FilterCriteria](initialConsumerFilter))
+
   private def copy(
       selfReplicaId: ReplicaId = selfReplicaId,
       entityTypeKey: EntityTypeKey[Command] = entityTypeKey,
@@ -209,7 +253,10 @@ final class ReplicationSettings[Command] private (
       eventProducerInterceptor: Optional[EventProducerInterceptor] = eventProducerInterceptor,
       configureEntity: java.util.function.Function[
         Entity[Command, ShardingEnvelope[Command]],
-        Entity[Command, ShardingEnvelope[Command]]] = configureEntity): ReplicationSettings[Command] =
+        Entity[Command, ShardingEnvelope[Command]]] = configureEntity,
+      producerFilter: Predicate[EventEnvelope[Any]] = producerFilter,
+      initialConsumerFilter: JList[ConsumerFilter.FilterCriteria] = initialConsumerFilter)
+      : ReplicationSettings[Command] =
     new ReplicationSettings[Command](
       selfReplicaId,
       entityTypeKey,
@@ -220,7 +267,9 @@ final class ReplicationSettings[Command] private (
       parallelUpdates,
       projectionProvider,
       eventProducerInterceptor,
-      configureEntity)
+      configureEntity,
+      producerFilter,
+      initialConsumerFilter)
 
   override def toString =
     s"ReplicationSettings($selfReplicaId, $entityTypeKey, $streamId, ${otherReplicas.asScala.mkString(", ")})"
@@ -238,5 +287,7 @@ final class ReplicationSettings[Command] private (
       entityEventReplicationTimeout = entityEventReplicationTimeout.toScala,
       parallelUpdates = parallelUpdates,
       replicationProjectionProvider = ReplicationProjectionProviderAdapter.toScala(replicationProjectionProvider))
+      .withProducerFilter[Any](producerFilter.test)
+      .withInitialConsumerFilter(initialConsumerFilter.asScala.toVector)
 
 }
