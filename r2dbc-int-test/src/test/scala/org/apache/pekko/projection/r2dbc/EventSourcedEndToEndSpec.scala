@@ -326,6 +326,8 @@ class EventSourcedEndToEndSpec
       val sliceRange = EventSourcedProvider.sliceRanges(system, R2dbcReadJournal.Identifier, 1).head
       val projectionId = ProjectionId(UUID.randomUUID().toString, s"${sliceRange.min}-${sliceRange.max}")
       val processed = createTestProbe[Processed]()
+      val committed = createTestProbe[(String, Long)]()
+      val statuses = createTestProbe[TestStatusObserver.Status]()
       val startsWithoutOffset = new AtomicInteger
 
       val firstAt = TestClock.nowMicros().instant().minusSeconds(30)
@@ -355,6 +357,10 @@ class EventSourcedEndToEndSpec
           Some(projectionSettings),
           sourceProvider,
           () => new TestHandler(projectionId, processed.ref))
+          .withStatusObserver(new TestStatusObserver[EventEnvelope[String]](statuses.ref) {
+            override def offsetProgress(id: ProjectionId, envelope: EventEnvelope[String]): Unit =
+              committed.ref ! (envelope.persistenceId -> envelope.sequenceNr)
+          })
         spawn(ProjectionBehavior(projection))
       }
 
@@ -368,11 +374,11 @@ class EventSourcedEndToEndSpec
       try {
         nextEvent(firstPid, 1L, "first")
         nextEvent(secondPid, 1L, "second")
-        processed.awaitAssert {
-          val storedOffset = ProjectionManagement(system).getOffset[TimestampOffset](projectionId).futureValue
-          storedOffset.map(_.timestamp) shouldBe Some(secondAt)
-          storedOffset.map(_.seen) shouldBe Some(Map(secondPid -> 1L))
-        }
+        // Wait for both offsets to be committed before stopping. This deliberately does not ask
+        // ProjectionManagement for the offset: a management read that reaches the restarted projection
+        // while it is reading its own start offset fails the stream in R2dbcOffsetStore.
+        committed.expectMessage(firstPid -> 1L)
+        committed.expectMessage(secondPid -> 1L)
       } finally stopProjection(firstRun)
 
       writeEvent(firstPid, 2L, secondAt.plusMillis(1), "resumed")

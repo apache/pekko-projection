@@ -258,8 +258,6 @@ object EventSourcedProvider {
           private[pekko] override def triggerReplay(persistenceId: String, fromSeqNr: Long): Unit =
             query.triggerReplay(persistenceId, fromSeqNr)
         }
-      case _ if initialOffset.isEmpty =>
-        new EventsBySlicesSourceProvider(eventsBySlicesQuery, entityType, minSlice, maxSlice, system)
       case _ =>
         new EventsBySlicesSourceProvider(eventsBySlicesQuery, entityType, minSlice, maxSlice, system, initialOffset)
     }
@@ -314,14 +312,6 @@ object EventSourcedProvider {
       with BySlicesSourceProvider
       with SliceEnvelopeSupport[Event] {
     override protected def readJournal: ReadJournal = eventsBySlicesQuery
-
-    def this(
-        eventsBySlicesQuery: EventsBySliceQuery,
-        entityType: String,
-        minSlice: Int,
-        maxSlice: Int,
-        system: ActorSystem[?]) =
-      this(eventsBySlicesQuery, entityType, minSlice, maxSlice, system, None)
 
     implicit val executionContext: ExecutionContext = system.executionContext
 
