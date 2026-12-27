@@ -57,7 +57,8 @@ class MariaDBR2dbcOffsetStoreSpec
     val r2dbcExecutor = createR2dbcExecutor(settings)
     val sourceProvider =
       new TestTimestampSourceProvider(0, Persistence(system).numberOfSlices - 1, TestClock.nowMicros())
-    R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, settings, r2dbcExecutor)
+    R2dbcOffsetStore.fromConfig(projectionId, Some(sourceProvider), system, settings, r2dbcExecutor)(
+      R2dbcProjectionImpl.databaseExecutionContext(settings, ConfigFactory.empty()))
   }
 
   private def genProjectionId() = ProjectionId(UUID.randomUUID().toString, "00")

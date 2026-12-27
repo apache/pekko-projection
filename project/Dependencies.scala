@@ -75,7 +75,7 @@ object Dependencies {
     val r2dbcPostgres = "org.postgresql" % "r2dbc-postgresql" % "1.1.4.RELEASE"
     val r2dbcMysql = "io.asyncer" % "r2dbc-mysql" % "1.4.3"
     // the version that pekko-persistence-r2dbc is built against
-    val r2dbcMariadb = "org.mariadb" % "r2dbc-mariadb" % "1.3.2" // ApacheV2
+    val r2dbcMariadb = "org.mariadb" % "r2dbc-mariadb" % "1.4.2" // ApacheV2
     val r2dbcH2 = "io.r2dbc" % "r2dbc-h2" % "1.1.0.RELEASE" // ApacheV2
   }
 

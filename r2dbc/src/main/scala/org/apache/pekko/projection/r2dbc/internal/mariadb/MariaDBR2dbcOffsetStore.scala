@@ -19,6 +19,8 @@ package org.apache.pekko.projection.r2dbc.internal.mariadb
 
 import java.time.Clock
 
+import scala.concurrent.ExecutionContext
+
 import org.apache.pekko
 import pekko.actor.typed.ActorSystem
 import pekko.annotation.InternalApi
@@ -43,8 +45,9 @@ private[projection] class MariaDBR2dbcOffsetStore(
     system: ActorSystem[?],
     settings: R2dbcProjectionSettings,
     r2dbcExecutor: R2dbcExecutor,
-    clock: Clock = Clock.systemUTC())
-    extends MySQLR2dbcOffsetStore(projectionId, sourceProvider, system, settings, r2dbcExecutor, clock) {
+    clock: Clock = Clock.systemUTC())(executionContext: ExecutionContext)
+    extends MySQLR2dbcOffsetStore(projectionId, sourceProvider, system, settings, r2dbcExecutor, clock)(
+      executionContext) {
 
   override val upsertOffsetSql: String = sql"""
     INSERT INTO $offsetTable

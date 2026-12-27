@@ -2122,7 +2122,8 @@ class R2dbcTimestampOffsetProjectionSpec
             }
           }
         case Dialect.MariaDB =>
-          new MariaDBR2dbcOffsetStore(projectionId, Some(sourceProvider), system, spySettings, r2dbcExecutor) {
+          new MariaDBR2dbcOffsetStore(projectionId, Some(sourceProvider), system, spySettings, r2dbcExecutor)(
+            databaseExecutionContext) {
             override def deleteOldTimestampOffsets(): Future[Long] = {
               deleteCount.incrementAndGet()
               super.deleteOldTimestampOffsets()
