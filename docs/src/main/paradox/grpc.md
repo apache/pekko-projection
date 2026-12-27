@@ -35,6 +35,9 @@ messages or stored data.
 1. Offset is stored.
 1. Producer continues to read new events from the journal and emit to the stream. As an optimization, events can also be published directly from the entity to the producer.
 
+If the consumer can't connect to the producer, for example because of firewalls or NAT, the producer can instead initiate
+the connection as described in @ref:[Pekko Projection gRPC with producer push](grpc-producer-push.md).
+
 ## Dependencies
 
 To use the gRPC module of Apache Pekko Projections add the following dependency in your project:

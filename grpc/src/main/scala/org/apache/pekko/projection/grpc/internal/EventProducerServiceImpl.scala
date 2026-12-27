@@ -39,7 +39,6 @@ import pekko.projection.grpc.internal.proto.FilteredEvent
 import pekko.projection.grpc.internal.proto.InitReq
 import pekko.projection.grpc.internal.proto.LoadEventRequest
 import pekko.projection.grpc.internal.proto.LoadEventResponse
-import pekko.projection.grpc.internal.proto.Offset
 import pekko.projection.grpc.internal.proto.PersistenceIdSeqNr
 import pekko.projection.grpc.internal.proto.ReplicaInfo
 import pekko.projection.grpc.internal.proto.StreamIn
@@ -59,8 +58,6 @@ import org.slf4j.LoggerFactory
 import java.time.Instant
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
-import scala.util.Success
-import scala.util.control.NonFatal
 
 /**
  * INTERNAL API
@@ -108,6 +105,7 @@ import scala.util.control.NonFatal
     interceptor: Option[EventProducerInterceptor])
     extends EventProducerServicePowerApi {
   import EventProducerServiceImpl._
+  import ProtobufProtocolConversions.protoOffset
   import system.executionContext
 
   def this(
@@ -251,27 +249,6 @@ import scala.util.control.NonFatal
     Flow.futureFlow(futureFlow).mapMaterializedValue(_ => NotUsed)
   }
 
-  private def protoOffset(env: EventEnvelope[?]): Offset = {
-    env.offset match {
-      case TimestampOffset(timestamp, _, seen) =>
-        val protoTimestamp = Timestamp(timestamp)
-        val protoSeen =
-          if (seen.isEmpty) Nil
-          else if (seen.size == 1) {
-            val entry = seen.head
-            PersistenceIdSeqNr(entry._1, entry._2) :: Nil
-          } else {
-            seen.iterator.map {
-              case (pid, seqNr) =>
-                PersistenceIdSeqNr(pid, seqNr)
-            }.toSeq
-          }
-        Offset(Some(protoTimestamp), protoSeen)
-      case other =>
-        throw new IllegalArgumentException(s"Unexpected offset type [$other]")
-    }
-  }
-
   private def eventOriginFilterFor(
       producerSource: EventProducer.EventProducerSource,
       replicaInfo: Option[ReplicaInfo]): EventEnvelope[?] => Boolean =
@@ -287,53 +264,8 @@ import scala.util.control.NonFatal
     if (eventOriginFilter(env)) transformAndEncodeEvent(transformation, env)
     else futureNone // don't pass the payload across the wire
 
-  private def transformAndEncodeEvent(transformation: Transformation, env: EventEnvelope[?]): Future[Option[Event]] = {
-    if (env.filtered) {
-      futureNone
-    } else {
-      env.eventOption match {
-        case Some(_) =>
-          import system.executionContext
-          val mappedFuture: Future[Option[Any]] = transformation(env.asInstanceOf[EventEnvelope[Any]])
-          def toEvent(transformedEvent: Any): Event = {
-            val protoEvent = protoAnySerialization.serialize(transformedEvent)
-            val metadata = env.eventMetadata.map(protoAnySerialization.serialize)
-            Event(
-              persistenceId = env.persistenceId,
-              seqNr = env.sequenceNr,
-              slice = env.slice,
-              offset = Some(protoOffset(env)),
-              payload = Some(protoEvent),
-              metadata = metadata,
-              source = env.source,
-              tags = if (env.tags.isEmpty) Nil else env.tags.toSeq)
-          }
-          mappedFuture.value match {
-            case Some(Success(Some(transformedEvent))) =>
-              try Future.successful(Some(toEvent(transformedEvent)))
-              catch { case NonFatal(e) => Future.failed(e) }
-            case Some(Success(None)) => futureNone
-            case _                   => mappedFuture.map(_.map(toEvent))
-          }
-
-        case None =>
-          // Events from backtracking are lazily loaded via `loadEvent` if needed.
-          // Transformation and filter is done via `loadEvent` in that case.
-          try {
-            Future.successful(
-              Some(
-                Event(
-                  persistenceId = env.persistenceId,
-                  seqNr = env.sequenceNr,
-                  slice = env.slice,
-                  offset = Some(protoOffset(env)),
-                  payload = None,
-                  source = env.source,
-                  tags = if (env.tags.isEmpty) Nil else env.tags.toSeq)))
-          } catch { case NonFatal(e) => Future.failed(e) }
-      }
-    }
-  }
+  private def transformAndEncodeEvent(transformation: Transformation, env: EventEnvelope[?]): Future[Option[Event]] =
+    ProtobufProtocolConversions.transformAndEncodeEvent(transformation, env, protoAnySerialization)
 
   override def eventTimestamp(req: EventTimestampRequest, metadata: Metadata): Future[EventTimestampResponse] = {
     intercept(req.streamId, metadata).flatMap { _ =>
