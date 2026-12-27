@@ -380,7 +380,17 @@ private[projection] abstract class InternalProjectionState[Offset, Envelope](
                 reportProcessed()
                 done
               }
-            val onSkip = () => saveOffsetsAndReport(projectionId, partitioned)
+            val onSkip = () =>
+              handler match {
+                case h: HandlerWithSkip =>
+                  // when stopped during a retry the group has not been skipped, and its offsets must not be saved
+                  if (abort.isCompleted) abort.future
+                  else {
+                    h.skipped()
+                    saveOffsetsAndReport(projectionId, partitioned)
+                  }
+                case _ => saveOffsetsAndReport(projectionId, partitioned)
+              }
             handlerRecovery.applyRecovery(first.envelope, firstOffset, lastOffset, abort.future, measured, onSkip)
         }
       }
@@ -440,7 +450,17 @@ private[projection] abstract class InternalProjectionState[Offset, Envelope](
               }
             }
 
-            val onSkip = () => saveOffsetAndReport(projectionId, context, 1)
+            val onSkip = () =>
+              handler match {
+                case h: HandlerWithSkip =>
+                  // when stopped during a retry the envelope has not been skipped, and its offset must not be saved
+                  if (abort.isCompleted) abort.future
+                  else {
+                    h.skipped()
+                    saveOffsetAndReport(projectionId, context, 1)
+                  }
+                case _ => saveOffsetAndReport(projectionId, context, 1)
+              }
             handlerRecovery.applyRecovery(
               context.envelope,
               context.offset,
