@@ -13,9 +13,18 @@
 
 package org.apache.pekko.projection.grpc.internal
 
+import java.util.concurrent.atomic.AtomicInteger
+
 import org.apache.pekko
 import pekko.actor.testkit.typed.scaladsl.LogCapturing
 import pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
+import pekko.actor.typed.ActorRef
+import pekko.actor.typed.Behavior
+import pekko.actor.typed.BehaviorInterceptor
+import pekko.actor.typed.PostStop
+import pekko.actor.typed.Signal
+import pekko.actor.typed.TypedActorContext
+import pekko.actor.typed.scaladsl.Behaviors
 import pekko.projection.grpc.consumer.ConsumerFilter
 import pekko.projection.grpc.consumer.ConsumerFilter.ConsumerFilterSettings
 import org.scalatest.matchers.should.Matchers
@@ -190,6 +199,64 @@ class ConsumerFilterRegistrySpec
             ConsumerFilter.ExcludeEntityIds(Set("b")),
             ConsumerFilter.RemoveExcludeEntityIds(Set("c")),
             ConsumerFilter.IncludeEntityIds(Set(ConsumerFilter.EntityIdOffset("b", 1))))))
+    }
+
+    "keep the store and its pending commands when the last subscriber is terminated" in {
+      val streamId = nextStreamId()
+      val storesStarted = new AtomicInteger
+      val storeStopped = createTestProbe[String]()
+
+      def store(
+          id: String,
+          notifyUpdatesTo: ActorRef[ConsumerFilterRegistry.FilterUpdated]): Behavior[ConsumerFilterStore.Command] = {
+        storesStarted.incrementAndGet()
+        Behaviors.intercept(() =>
+          new BehaviorInterceptor[ConsumerFilterStore.Command, ConsumerFilterStore.Command] {
+            override def aroundReceive(
+                ctx: TypedActorContext[ConsumerFilterStore.Command],
+                msg: ConsumerFilterStore.Command,
+                target: BehaviorInterceptor.ReceiveTarget[ConsumerFilterStore.Command])
+                : Behavior[ConsumerFilterStore.Command] =
+              target(ctx, msg)
+
+            override def aroundSignal(
+                ctx: TypedActorContext[ConsumerFilterStore.Command],
+                signal: Signal,
+                target: BehaviorInterceptor.SignalTarget[ConsumerFilterStore.Command])
+                : Behavior[ConsumerFilterStore.Command] = {
+              if (signal == PostStop) storeStopped.ref ! id
+              target(ctx, signal)
+            }
+          })(LocalConsumerFilterStore(id, notifyUpdatesTo))
+      }
+
+      val registry = spawn(ConsumerFilterRegistry(store _))
+      val currentProbe = createTestProbe[ConsumerFilter.CurrentFilter]()
+
+      val subscriberProbe1 = createTestProbe[ConsumerFilter.SubscriberCommand]()
+      registry ! ConsumerFilter.Subscribe(streamId, Nil, subscriberProbe1.ref)
+      val filter1 = Vector(ConsumerFilter.ExcludeEntityIds(Set("a")))
+      registry ! ConsumerFilter.UpdateFilter(streamId, filter1)
+      subscriberProbe1.expectMessage(ConsumerFilter.UpdateFilter(streamId, filter1))
+
+      // the stream is restarted and the filter is updated while the last subscriber is stopping
+      subscriberProbe1.stop()
+      val entityIds = (1 to 200).map(n => s"b$n")
+      entityIds.foreach { entityId =>
+        registry ! ConsumerFilter.UpdateFilter(streamId, Vector(ConsumerFilter.ExcludeEntityIds(Set(entityId))))
+      }
+      registry ! ConsumerFilter.GetFilter(streamId, currentProbe.ref)
+      val allExcluded = Vector(ConsumerFilter.ExcludeEntityIds(entityIds.toSet + "a"))
+      currentProbe.expectMessage(ConsumerFilter.CurrentFilter(streamId, allExcluded))
+
+      // the store is not stopped when the registry has seen that the subscriber is terminated
+      storeStopped.expectNoMessage()
+      val subscriberProbe2 = createTestProbe[ConsumerFilter.SubscriberCommand]()
+      registry ! ConsumerFilter.Subscribe(streamId, allExcluded, subscriberProbe2.ref)
+      val filter2 = Vector(ConsumerFilter.ExcludeEntityIds(Set("c")))
+      registry ! ConsumerFilter.UpdateFilter(streamId, filter2)
+      subscriberProbe2.expectMessage(ConsumerFilter.UpdateFilter(streamId, filter2))
+      storesStarted.get shouldBe 1
     }
   }
 
