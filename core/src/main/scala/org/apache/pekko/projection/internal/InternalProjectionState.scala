@@ -57,6 +57,19 @@ private[projection] trait GroupedHandlerWithRecovery[Envelope] {
 }
 
 /**
+ * INTERNAL API: an adapter that must know when the recovery strategy has skipped the envelope that it failed to process.
+ */
+@InternalApi
+private[projection] trait HandlerWithSkip {
+
+  /**
+   * Called after the last attempt to process an envelope has failed, before the offset is saved.
+   * Not called if the projection is stopping.
+   */
+  def skipped(): Unit
+}
+
+/**
  * INTERNAL API: checkpoint progress and the handled envelopes, paired with their original input positions in order.
  */
 @InternalApi
@@ -169,6 +182,17 @@ private[projection] abstract class InternalProjectionState[Offset, Envelope](
           val handler = single.handler()
           val handlerRecovery =
             HandlerRecoveryImpl[Offset, Envelope](projectionId, recoveryStrategy, logger, statusObserver, telemetry)
+          val onSkip: () => Future[Done] = handler match {
+            case h: HandlerWithSkip =>
+              () =>
+                // when stopped during a retry the envelope has not been skipped, and its offset must not be saved
+                if (abort.isCompleted) abort.future
+                else {
+                  h.skipped()
+                  Future.successful(Done)
+                }
+            case _ => () => Future.successful(Done)
+          }
 
           Flow[ProjectionContextImpl[Offset, Envelope]].mapAsync(parallelism = 1) { context =>
             val measured: () => Future[Done] = { () =>
@@ -180,7 +204,7 @@ private[projection] abstract class InternalProjectionState[Offset, Envelope](
               }
             }
             handlerRecovery
-              .applyRecovery(context.envelope, context.offset, context.offset, abort.future, measured)
+              .applyRecovery(context.envelope, context.offset, context.offset, abort.future, measured, onSkip)
               .map { _ =>
                 context
               }
