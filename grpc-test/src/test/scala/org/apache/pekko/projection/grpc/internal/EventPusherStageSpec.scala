@@ -26,6 +26,7 @@ import org.apache.pekko
 import pekko.Done
 import pekko.actor.testkit.typed.scaladsl.LogCapturing
 import pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
+import pekko.grpc.GrpcClientSettings
 import pekko.persistence.query.TimestampOffset
 import pekko.projection.ProjectionContext
 import pekko.projection.grpc.internal.proto.ConsumeEventIn
@@ -35,6 +36,13 @@ import pekko.projection.grpc.internal.proto.ConsumerEventStart
 import pekko.projection.grpc.internal.proto.Event
 import pekko.projection.grpc.internal.proto.FilteredEvent
 import pekko.projection.grpc.internal.proto.KeepAlive
+import pekko.projection.grpc.producer.EventProducerSettings
+import pekko.projection.grpc.producer.javadsl.{ EventProducerPush => JavaEventProducerPush }
+import pekko.projection.grpc.producer.javadsl.{ EventProducerSource => JavaEventProducerSource }
+import pekko.projection.grpc.producer.javadsl.{ Transformation => JavaTransformation }
+import pekko.projection.grpc.producer.scaladsl.EventProducer.EventProducerSource
+import pekko.projection.grpc.producer.scaladsl.EventProducer.Transformation
+import pekko.projection.grpc.producer.scaladsl.EventProducerPush
 import pekko.projection.internal.ProjectionContextImpl
 import pekko.stream.scaladsl.Flow
 import pekko.stream.testkit.TestPublisher
@@ -186,6 +194,30 @@ class EventPusherStageSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
       fromConsumer.sendError(new RuntimeException("rejected"))
       results.expectError().getMessage shouldBe "rejected"
       start.future.failed.futureValue
+    }
+  }
+
+  "EventProducerPush" should {
+
+    "reject a source that starts from snapshots" in {
+      val source =
+        EventProducerSource("TestEntity", "stream", Transformation.identity, EventProducerSettings(system))
+          .withStartingFromSnapshots[String, String](identity)
+      val clientSettings = GrpcClientSettings.connectToServiceAt("127.0.0.1", 0).withTls(false)
+
+      val scalaError = intercept[IllegalArgumentException] {
+        EventProducerPush[String]("origin", source, clientSettings).handler()
+      }
+      scalaError.getMessage should include("Stream [stream] uses starting from snapshots")
+
+      val snapshotToEvent: java.util.function.Function[String, String] = snapshot => snapshot
+      val javaSource =
+        new JavaEventProducerSource("TestEntity", "stream", JavaTransformation.identity, EventProducerSettings(system))
+          .withStartingFromSnapshots[String, String](snapshotToEvent)
+      val javaError = intercept[IllegalArgumentException] {
+        JavaEventProducerPush.create[String]("origin", javaSource, clientSettings).handler(system)
+      }
+      javaError.getMessage should include("Stream [stream] uses starting from snapshots")
     }
   }
 }

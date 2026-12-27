@@ -68,6 +68,7 @@ import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import scala.concurrent.Future
 import scala.concurrent.Promise
+import scala.concurrent.duration._
 
 object EventProducerServiceSpec {
   val grpcPort: Int = SocketUtil.temporaryServerAddress("127.0.0.1").getPort
@@ -358,6 +359,20 @@ class EventProducerServiceSpec
       custom.topicTagPrefix shouldBe "area:"
       custom.queryPluginId shouldBe "test-query"
       intercept[IllegalArgumentException](settings.withTopicTagPrefix(""))
+    }
+
+    "default the keep alive interval for legacy producer configuration and keep it when changing other settings" in {
+      val legacyConfig = ConfigFactory.parseString("""
+        query-plugin-id = "test-query"
+        transformation-parallelism = 1
+        filter.replay-parallelism = 3
+        """)
+      EventProducerSettings(legacyConfig).keepAliveInterval shouldBe 5.seconds
+
+      val configured =
+        EventProducerSettings(ConfigFactory.parseString("keep-alive-interval = 7s").withFallback(legacyConfig))
+      configured.keepAliveInterval shouldBe 7.seconds
+      configured.withTopicTagPrefix("area:").keepAliveInterval shouldBe 7.seconds
     }
 
     "emit events" in {

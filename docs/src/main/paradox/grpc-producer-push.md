@@ -141,6 +141,9 @@ The projection is restarted when the connection is lost or an event could not be
 continues from the stored offset, which means that events may be sent again. The consumer ignores events that it has
 already stored.
 
+Starting from snapshots is not supported by producer push. The `handler` method fails for an `EventProducerSource`
+that is defined with `withStartingFromSnapshots`.
+
 The R2DBC projection logs a warning when filtered events are passed to a flow handler. Producer push handles filtered
 events so the warnings can be disabled with `pekko.projection.r2dbc.warn-about-filtered-events-in-flow = false`.
 

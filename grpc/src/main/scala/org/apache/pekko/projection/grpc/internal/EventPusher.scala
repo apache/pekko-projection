@@ -78,6 +78,10 @@ private[pekko] object EventPusher {
       connectionMetadata: Metadata)(implicit system: ActorSystem[?])
       : FlowWithContext[EventEnvelope[E], ProjectionContext, Done, ProjectionContext, NotUsed] = {
 
+    require(
+      source.snapshotTransformation.isEmpty,
+      s"Stream [${source.streamId}] uses starting from snapshots, which is not supported by event producer push")
+
     implicit val ec: ExecutionContext = system.executionContext
     val client = EventConsumerServiceClient(clientSettings)
     val protoAnySerialization = new ProtoAnySerialization(system)
