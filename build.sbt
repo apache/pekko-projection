@@ -16,7 +16,8 @@ sourceDistName := "apache-pekko-projection"
 sourceDistIncubating := false
 
 ThisBuild / evictionErrorLevel := Level.Info
-ThisBuild / resolvers += Resolver.ApacheMavenSnapshotsRepo
+// TODO remove when pekko-persistence-r2dbc 2.0.0 is released
+ThisBuild / resolvers += Resolver.ApacheMavenStagingRepo
 ThisBuild / reproducibleBuildsCheckResolver := Resolver.ApacheMavenStagingRepo
 ThisBuild / javafmtFormatterCompatibleJavaVersion := 17
 
