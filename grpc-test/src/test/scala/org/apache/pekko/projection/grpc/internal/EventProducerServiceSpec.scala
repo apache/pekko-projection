@@ -488,6 +488,35 @@ class EventProducerServiceSpec
       (1L to 4L).filter(isLoaded(_, None)) shouldBe Seq(1L)
     }
 
+    "keep the snapshot transformation and the event origin filter when converting between the Scala and Java sources" in {
+      val originFilter = new EventOriginFilter(ReplicaId("replica1"))
+      val scalaSource = EventProducerSource(replicatedEntityType1, replicatedStreamId1, transformation, settings)
+        .withStartingFromSnapshots[String, String](snapshot => s"from-$snapshot")
+        .withReplicatedEventOriginFilter(originFilter)
+
+      def verify(source: EventProducerSource, expectedEvent: String): Unit = {
+        source.replicatedEventOriginFilter shouldBe Some(originFilter)
+        source.snapshotTransformation.map(_.apply("snap")) shouldBe Some(expectedEvent)
+      }
+
+      verify(scalaSource.withProducerFilter[String](_ => true), "from-snap")
+
+      val javaSource = JavaEventProducerSource.fromScala(scalaSource)
+      verify(javaSource.asScala, "from-snap")
+      verify(javaSource.withProducerFilter[String](_ => true).asScala, "from-snap")
+      verify(javaSource.withTopicProducerFilter("site/#").asScala, "from-snap")
+
+      val replaceSnapshots: java.util.function.Function[Object, String] = snapshot => s"replaced-$snapshot"
+      verify(javaSource.withStartingFromSnapshots[String, String](replaceSnapshots).asScala, "replaced-snap")
+
+      // the order in which they are defined must not matter
+      val reversed = EventProducerSource(replicatedEntityType1, replicatedStreamId1, transformation, settings)
+        .withReplicatedEventOriginFilter(originFilter)
+        .withStartingFromSnapshots[String, String](snapshot => s"from-$snapshot")
+      verify(reversed, "from-snap")
+      verify(JavaEventProducerSource.fromScala(reversed).asScala, "from-snap")
+    }
+
     "intercept and fail requests" in {
       val interceptedProducerService =
         new EventProducerServiceImpl(
