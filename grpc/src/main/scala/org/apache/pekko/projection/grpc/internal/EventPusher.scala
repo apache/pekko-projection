@@ -110,6 +110,7 @@ private[pekko] object EventPusher {
       val consumerFilter = FilterStage.updateFilter(
         FilterStage.Filter.empty,
         start.filter,
+        source.settings.topicTagPrefix,
         _.map(FilterStage.mapEntityIdToPid(source.entityType, _)))
 
       Flow[(EventEnvelope[E], ProjectionContext)]

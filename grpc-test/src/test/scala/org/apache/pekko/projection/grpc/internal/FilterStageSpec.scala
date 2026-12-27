@@ -38,8 +38,10 @@ import pekko.projection.grpc.internal.proto.ExcludeTags
 import pekko.projection.grpc.internal.proto.FilterCriteria
 import pekko.projection.grpc.internal.proto.FilterReq
 import pekko.projection.grpc.internal.proto.IncludeEntityIds
+import pekko.projection.grpc.internal.proto.IncludeTopics
 import pekko.projection.grpc.internal.proto.IncludeTags
 import pekko.projection.grpc.internal.proto.PersistenceIdSeqNr
+import pekko.projection.grpc.internal.proto.RemoveIncludeTopics
 import pekko.projection.grpc.internal.proto.ReplayReq
 import pekko.projection.grpc.internal.proto.StreamIn
 import pekko.projection.grpc.producer.EventProducerSettings
@@ -143,7 +145,8 @@ class FilterStageSpec extends ScalaTestWithActorTestKit("""
             initFilter,
             currentEventsByPersistenceIdQuery,
             producerFilter = initProducerFilter,
-            replayParallelism = producerSettings.replayParallelism))
+            replayParallelism = producerSettings.replayParallelism,
+            topicTagPrefix = producerSettings.topicTagPrefix))
         .join(Flow.fromSinkAndSource(Sink.ignore, envSource))
     private val streamIn: Source[StreamIn, TestPublisher.Probe[StreamIn]] = TestSource()
 
@@ -186,6 +189,41 @@ class FilterStageSpec extends ScalaTestWithActorTestKit("""
       // d1 filtered out by ExcludeTags
       outProbe.expectNext(envelopesFor("d").last)
       outProbe.expectNoMessage()
+    }
+
+    "update topic criteria without filtering entity replay" in new Setup {
+      override lazy val initFilter =
+        Seq(
+          FilterCriteria(FilterCriteria.Message.ExcludeTags(ExcludeTags(Seq("excluded")))),
+          FilterCriteria(FilterCriteria.Message.IncludeTopics(IncludeTopics(Seq("site/old/#")))))
+      override lazy val allEnvelopes =
+        Vector(createEnvelope(PersistenceId(entityType, "replayed"), 1, "replayed", Set("excluded")))
+
+      val firstTopic = createEnvelope(PersistenceId(entityType, "old"), 1, "old", Set("excluded", "t:site/old"))
+      val secondTopic = createEnvelope(PersistenceId(entityType, "new"), 1, "new", Set("excluded", "t:site/new"))
+      val filtered = createEnvelope(PersistenceId(entityType, "filtered"), 1, "excluded", Set("excluded"))
+      outProbe.request(1)
+      envPublisher.sendNext(secondTopic)
+      envPublisher.sendNext(firstTopic)
+      outProbe.expectNext(firstTopic)
+
+      val changed = Seq(
+        FilterCriteria(FilterCriteria.Message.RemoveIncludeTopics(RemoveIncludeTopics(Seq("site/old/#")))),
+        FilterCriteria(FilterCriteria.Message.IncludeTopics(IncludeTopics(Seq("site/new/#")))))
+      inPublisher.sendNext(StreamIn(StreamIn.Message.Filter(FilterReq(changed))))
+      inPublisher.sendNext(StreamIn(StreamIn.Message.Replay(
+        ReplayReq(Seq(PersistenceIdSeqNr(allEnvelopes.head.persistenceId, 1L))))))
+      outProbe.request(3)
+      // This event stays excluded under either filter. Complete any normal pull that may be outstanding
+      // when the replay starts. Receiving the replay confirms the preceding filter update was processed.
+      envPublisher.sendNext(filtered)
+      outProbe.expectNext(allEnvelopes.head)
+
+      envPublisher.sendNext(firstTopic)
+      envPublisher.sendNext(secondTopic)
+      outProbe.expectNext(secondTopic)
+      envPublisher.sendComplete()
+      outProbe.expectComplete()
     }
 
     "apply producer filter before consumer filters" in new Setup {

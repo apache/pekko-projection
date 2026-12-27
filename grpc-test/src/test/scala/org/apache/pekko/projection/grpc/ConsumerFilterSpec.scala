@@ -107,6 +107,17 @@ class ConsumerFilterSpec extends AnyWordSpecLike with Matchers {
       createDiff(filter1, filter2) shouldBe Vector(IncludeTags(Set("c")), RemoveIncludeTags(Set("b")))
     }
 
+    "merge topic expressions and publish the topic additions and removals" in {
+      val before = Seq(IncludeTopics(Set("park/#", "shop/west")))
+      val after = Seq(IncludeTopics(Set("park/#", "shop/+/cart")))
+      val diff = Seq(IncludeTopics(Set("shop/+/cart")), RemoveIncludeTopics(Set("shop/west")))
+
+      createDiff(before, after) shouldBe diff
+      mergeFilter(before, diff) shouldBe after
+      createDiff(after, Nil) shouldBe Seq(RemoveIncludeTopics(Set("park/#", "shop/+/cart")))
+      intercept[IllegalArgumentException](IncludeTopics(Set("shop/+/cart+")))
+    }
+
     "create diff for ExcludeRegexEntityIds" in {
       val filter1 = Vector(ExcludeRegexEntityIds(Set("a.*", "b.*")))
       createDiff(Nil, filter1) shouldBe filter1
