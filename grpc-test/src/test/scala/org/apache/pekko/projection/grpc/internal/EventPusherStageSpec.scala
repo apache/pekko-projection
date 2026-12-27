@@ -28,6 +28,7 @@ import pekko.actor.testkit.typed.scaladsl.LogCapturing
 import pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import pekko.grpc.GrpcClientSettings
 import pekko.persistence.query.TimestampOffset
+import pekko.persistence.typed.ReplicaId
 import pekko.projection.ProjectionContext
 import pekko.projection.grpc.internal.proto.ConsumeEventIn
 import pekko.projection.grpc.internal.proto.ConsumeEventOut
@@ -43,6 +44,7 @@ import pekko.projection.grpc.producer.javadsl.{ Transformation => JavaTransforma
 import pekko.projection.grpc.producer.scaladsl.EventProducer.EventProducerSource
 import pekko.projection.grpc.producer.scaladsl.EventProducer.Transformation
 import pekko.projection.grpc.producer.scaladsl.EventProducerPush
+import pekko.projection.grpc.replication.internal.EventOriginFilter
 import pekko.projection.internal.ProjectionContextImpl
 import pekko.stream.scaladsl.Flow
 import pekko.stream.testkit.TestPublisher
@@ -218,6 +220,25 @@ class EventPusherStageSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
         JavaEventProducerPush.create[String]("origin", javaSource, clientSettings).handler(system)
       }
       javaError.getMessage should include("Stream [stream] uses starting from snapshots")
+    }
+
+    "reject a source for Replicated Event Sourcing" in {
+      val source =
+        EventProducerSource("TestEntity", "stream", Transformation.identity, EventProducerSettings(system))
+          .withReplicatedEventOriginFilter(new EventOriginFilter(ReplicaId("replica1")))
+      val clientSettings = GrpcClientSettings.connectToServiceAt("127.0.0.1", 0).withTls(false)
+
+      val scalaError = intercept[IllegalArgumentException] {
+        EventProducerPush[String]("origin", source, clientSettings).handler()
+      }
+      scalaError.getMessage should include("Stream [stream] is for Replicated Event Sourcing")
+
+      val javaError = intercept[IllegalArgumentException] {
+        JavaEventProducerPush
+          .create[String]("origin", JavaEventProducerSource.fromScala(source), clientSettings)
+          .handler(system)
+      }
+      javaError.getMessage should include("Stream [stream] is for Replicated Event Sourcing")
     }
   }
 }

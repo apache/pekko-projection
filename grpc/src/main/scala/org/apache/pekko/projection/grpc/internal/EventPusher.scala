@@ -81,6 +81,10 @@ private[pekko] object EventPusher {
     require(
       source.snapshotTransformation.isEmpty,
       s"Stream [${source.streamId}] uses starting from snapshots, which is not supported by event producer push")
+    // push doesn't apply the origin filter, so it would push events that originate from other replicas
+    require(
+      source.replicatedEventOriginFilter.isEmpty,
+      s"Stream [${source.streamId}] is for Replicated Event Sourcing, which is not supported by event producer push")
 
     implicit val ec: ExecutionContext = system.executionContext
     val client = EventConsumerServiceClient(clientSettings)
