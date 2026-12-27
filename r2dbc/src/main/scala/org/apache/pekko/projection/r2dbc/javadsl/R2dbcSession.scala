@@ -44,7 +44,7 @@ object R2dbcSession {
    * @since 2.0.0
    */
   def withSession[A](system: ActorSystem[?], fun: JFunction[R2dbcSession, CompletionStage[A]]): CompletionStage[A] =
-    scaladsl.R2dbcSession.withSession(system)(adaptFun(system, fun)).asJava
+    scaladsl.R2dbcSession.withSession(system)(adaptFun(fun)).asJava
 
   /**
    * Runs the passed function using a R2dbcSession with a new transaction. The connection is closed and the
@@ -58,12 +58,11 @@ object R2dbcSession {
       system: ActorSystem[?],
       connectionFactoryConfigPath: String,
       fun: JFunction[R2dbcSession, CompletionStage[A]]): CompletionStage[A] =
-    scaladsl.R2dbcSession.withSession(system, connectionFactoryConfigPath)(adaptFun(system, fun)).asJava
+    scaladsl.R2dbcSession.withSession(system, connectionFactoryConfigPath)(adaptFun(fun)).asJava
 
   private def adaptFun[A](
-      system: ActorSystem[?],
       fun: JFunction[R2dbcSession, CompletionStage[A]]): scaladsl.R2dbcSession => Future[A] = { scaladslSession =>
-    val javadslSession = new R2dbcSession(scaladslSession.connection)(system.executionContext, system)
+    val javadslSession = new R2dbcSession(scaladslSession.connection)(scaladslSession.ec, scaladslSession.system)
     fun(javadslSession).asScala
   }
 

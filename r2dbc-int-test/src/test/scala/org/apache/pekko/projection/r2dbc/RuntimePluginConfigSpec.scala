@@ -22,9 +22,7 @@ package org.apache.pekko.projection.r2dbc
 import java.util.UUID
 
 import scala.collection.immutable.ListSet
-import scala.concurrent.Await
 import scala.concurrent.Future
-import scala.concurrent.duration.DurationInt
 
 import org.apache.pekko
 import pekko.Done
@@ -76,6 +74,8 @@ object RuntimePluginConfigSpec {
               $configKey = {
                 connection-factory {
                   database = "$database"
+                  # one in-memory database per plugin, like the separate databases of the other dialects
+                  h2.database = "$database"
                 }
 
                 journal.$configKey.connection-factory = $${$configKey.connection-factory}
@@ -163,30 +163,15 @@ class RuntimePluginConfigSpec extends ScalaTestWithActorTestKit(TestConfig.confi
           system.executionContext,
           system)
 
-      Await.result(
-        r2dbcExecutor.updateOne("beforeAll delete")(
-          _.createStatement(s"delete from ${journalSettings.journalTableWithSchema}")),
-        10.seconds)
-      Await.result(
-        r2dbcExecutor.updateOne("beforeAll delete")(
-          _.createStatement(s"delete from ${snapshotSettings.snapshotsTableWithSchema}")),
-        10.seconds)
+      val dialect = journalSettings.dialect
+      TestDbLifecycle.deleteAll(r2dbcExecutor, dialect, journalSettings.journalTableWithSchema)
+      TestDbLifecycle.deleteAll(r2dbcExecutor, dialect, snapshotSettings.snapshotsTableWithSchema)
 
       val r2dbcProjectionSettings = R2dbcProjectionSettings(eventSourced.projectionConfig, system)
-      if (r2dbcProjectionSettings.isOffsetTableDefined) {
-        Await.result(
-          r2dbcExecutor.updateOne("beforeAll delete")(
-            _.createStatement(s"delete from ${r2dbcProjectionSettings.offsetTableWithSchema}")),
-          10.seconds)
-      }
-      Await.result(
-        r2dbcExecutor.updateOne("beforeAll delete")(
-          _.createStatement(s"delete from ${r2dbcProjectionSettings.timestampOffsetTableWithSchema}")),
-        10.seconds)
-      Await.result(
-        r2dbcExecutor.updateOne("beforeAll delete")(
-          _.createStatement(s"delete from ${r2dbcProjectionSettings.managementTableWithSchema}")),
-        10.seconds)
+      if (r2dbcProjectionSettings.isOffsetTableDefined)
+        TestDbLifecycle.deleteAll(r2dbcExecutor, dialect, r2dbcProjectionSettings.offsetTableWithSchema)
+      TestDbLifecycle.deleteAll(r2dbcExecutor, dialect, r2dbcProjectionSettings.timestampOffsetTableWithSchema)
+      TestDbLifecycle.deleteAll(r2dbcExecutor, dialect, r2dbcProjectionSettings.managementTableWithSchema)
     }
   }
 

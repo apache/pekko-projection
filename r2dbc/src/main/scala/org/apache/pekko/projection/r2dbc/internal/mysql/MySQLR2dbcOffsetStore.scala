@@ -23,6 +23,7 @@ import java.time.Clock
 import java.time.Instant
 
 import scala.collection.immutable
+import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 
 import org.apache.pekko
@@ -68,8 +69,8 @@ private[projection] class MySQLR2dbcOffsetStore(
     system: ActorSystem[?],
     settings: R2dbcProjectionSettings,
     r2dbcExecutor: R2dbcExecutor,
-    clock: Clock = Clock.systemUTC())
-    extends R2dbcOffsetStore(projectionId, sourceProvider, system, settings, r2dbcExecutor, clock) {
+    clock: Clock = Clock.systemUTC())(ec: ExecutionContext)
+    extends R2dbcOffsetStore(projectionId, sourceProvider, system, settings, r2dbcExecutor, clock)(ec) {
 
   override lazy val timestampSql: String = "NOW(6)"
 
