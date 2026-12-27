@@ -117,6 +117,19 @@ class R2dbcTimestampOffsetStoreSpec
       env.filtered,
       source = EnvelopeOrigin.SourceBacktracking)
 
+  def snapshotEnvelope(env: EventEnvelope[String]): EventEnvelope[String] =
+    new EventEnvelope[String](
+      env.offset,
+      env.persistenceId,
+      env.sequenceNr,
+      env.eventOption,
+      env.timestamp,
+      env.eventMetadata,
+      env.entityType,
+      env.slice,
+      env.filtered,
+      source = EnvelopeOrigin.SourceSnapshot)
+
   def filteredEnvelope(env: EventEnvelope[String]): EventEnvelope[String] =
     new EventEnvelope[String](
       env.offset,
@@ -570,6 +583,61 @@ class R2dbcTimestampOffsetStoreSpec
         env4 -> Accepted,
         env5 -> RejectedSeqNr)
 
+    }
+
+    "accept snapshots that skip sequence numbers" in {
+      import R2dbcOffsetStore.Validation._
+      val projectionId = genRandomProjectionId()
+      val offsetStore = createOffsetStore(projectionId)
+
+      val startTime = TestClock.nowMicros().instant()
+      val offset1 = TimestampOffset(startTime, Map("p1" -> 3L))
+      offsetStore.saveOffset(OffsetPidSeqNr(offset1, "p1", 3L)).futureValue
+
+      // a snapshot at or below the stored seqNr is a duplicate
+      offsetStore
+        .validate(snapshotEnvelope(createEnvelope("p1", 3L, startTime.plusMillis(1), "s1-3")))
+        .futureValue shouldBe Duplicate
+      offsetStore
+        .validate(snapshotEnvelope(createEnvelope("p1", 2L, startTime.plusMillis(1), "s1-2")))
+        .futureValue shouldBe Duplicate
+
+      // an event after a gap is rejected, but a snapshot is accepted because it replaces the skipped events
+      val env7 = createEnvelope("p1", 7L, startTime.plusMillis(2), "e1-7")
+      offsetStore.validate(env7).futureValue shouldBe RejectedSeqNr
+      val snapshot7 = snapshotEnvelope(env7)
+      offsetStore.validate(snapshot7).futureValue shouldBe Accepted
+      offsetStore.addInflight(snapshot7)
+
+      // a snapshot at or below the inflight seqNr is a duplicate
+      offsetStore.validate(snapshot7).futureValue shouldBe Duplicate
+      offsetStore
+        .validate(snapshotEnvelope(createEnvelope("p1", 6L, startTime.plusMillis(2), "s1-6")))
+        .futureValue shouldBe Duplicate
+
+      // the event that follows the snapshot is accepted
+      val env8 = createEnvelope("p1", 8L, startTime.plusMillis(3), "e1-8")
+      offsetStore.validate(env8).futureValue shouldBe Accepted
+      offsetStore.addInflight(env8)
+      // but a gap after the snapshot is still rejected
+      offsetStore
+        .validate(createEnvelope("p1", 10L, startTime.plusMillis(4), "e1-10"))
+        .futureValue shouldBe RejectedSeqNr
+
+      // a snapshot of a persistence id that has not been seen is accepted
+      val snapshotP2 = snapshotEnvelope(createEnvelope("p2", 5L, startTime.plusMillis(5), "s2-5"))
+      offsetStore.validate(snapshotP2).futureValue shouldBe Accepted
+
+      // the snapshot offset is stored like other offsets
+      offsetStore
+        .saveOffsets(
+          Vector(
+            OffsetPidSeqNr(snapshot7.offset, "p1", 7L),
+            OffsetPidSeqNr(env8.offset, "p1", 8L),
+            OffsetPidSeqNr(snapshotP2.offset, "p2", 5L)))
+        .futureValue
+      offsetStore.storedSeqNr("p1") shouldBe 8L
+      offsetStore.storedSeqNr("p2") shouldBe 5L
     }
 
     "accept new revisions for durable state" in {

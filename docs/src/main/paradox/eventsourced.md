@@ -74,7 +74,8 @@ If your journal implements `EventsBySliceStartingFromSnapshotsQuery` but not `Ev
 `EventSourcedProvider` helpers require `EventsBySliceQuery`.
 
 The `pekko-persistence-r2dbc` read journal supports this query when
-`pekko.persistence.r2dbc.query.start-from-snapshot.enabled` is `true`. The R2DBC projection offset store accepts
+`pekko.persistence.r2dbc.query.start-from-snapshot.enabled` is `true`. The snapshot table must also have the columns
+that are described in the migration guide of Pekko Persistence R2DBC. The R2DBC projection offset store accepts
 the snapshots that this journal emits, even when their sequence numbers skip earlier events. If you use another
 journal or offset store, check that the offset store accepts such snapshots.
 

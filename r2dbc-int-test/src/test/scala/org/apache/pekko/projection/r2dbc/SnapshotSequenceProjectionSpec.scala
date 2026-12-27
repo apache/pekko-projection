@@ -66,8 +66,6 @@ class SnapshotSequenceProjectionSpec
   "An exactly-once projection starting from a snapshot" must {
     for (seqNr <- Seq(1L, 3L)) {
       s"pass the state at sequence $seqNr to the handler and commit its offset" in {
-        // This check reads the committed offsets on a separate PostgreSQL connection.
-        assume(system.settings.config.getString("pekko.projection.r2dbc.dialect") == "postgres")
         val entity = "SnapshotSequence-" + UUID.randomUUID()
         val id = ProjectionId(entity, "test")
         val persistence = Persistence(system)
@@ -110,9 +108,10 @@ class SnapshotSequenceProjectionSpec
           .viaMat(KillSwitches.single)(Keep.both).toMat(Sink.ignore)(Keep.both).run()
         def offsets() = Await.result(R2dbcSession.withSession(system) { s =>
             val offsetTable = R2dbcProjectionSettings(system).timestampOffsetTableWithSchema
+            // Literals instead of bind parameters, because the placeholder syntax depends on the dialect.
             val query = s.createStatement(
-              s"SELECT persistence_id, seq_nr FROM $offsetTable WHERE projection_name = $$1 AND projection_key = $$2")
-              .bind(0, id.name).bind(1, id.key)
+              s"SELECT persistence_id, seq_nr FROM $offsetTable " +
+              s"WHERE projection_name = '${id.name}' AND projection_key = '${id.key}'")
             s.select(query)(r => (r.get(0, classOf[String]), r.get(1, classOf[java.lang.Long]).longValue))
           }, maxWait)
         try {
