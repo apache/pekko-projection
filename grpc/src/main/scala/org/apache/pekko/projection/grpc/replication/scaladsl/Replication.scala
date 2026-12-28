@@ -80,18 +80,6 @@ object Replication {
    */
   def grpcReplication[Command, Event, State](settings: ReplicationSettings[Command])(
       replicatedBehaviorFactory: ReplicatedBehaviors[Command, Event, State] => Behavior[Command])(
-      implicit system: ActorSystem[?]): Replication[Command] =
-    grpcReplication[Command, Event, State](settings, (_: EventEnvelope[Event]) => true)(replicatedBehaviorFactory)
-
-  /**
-   * Called to bootstrap the entity on each cluster node in each of the replicas.
-   *
-   * Important: Note that this does not publish the endpoint, additional steps are needed!
-   */
-  def grpcReplication[Command, Event, State](
-      settings: ReplicationSettings[Command],
-      producerFilter: EventEnvelope[Event] => Boolean)(
-      replicatedBehaviorFactory: ReplicatedBehaviors[Command, Event, State] => Behavior[Command])(
       implicit system: ActorSystem[?]): Replication[Command] = {
 
     val replicatedEntity =
@@ -107,7 +95,22 @@ object Replication {
           }
         }))
 
-    ReplicationImpl.grpcReplication[Command, Event, State](settings, producerFilter, replicatedEntity)
+    ReplicationImpl.grpcReplication[Command, Event, State](settings, replicatedEntity)
   }
+
+  /**
+   * Called to bootstrap the entity on each cluster node in each of the replicas.
+   *
+   * Only the events that match the `producerFilter` predicate are emitted to the other replicas. It replaces
+   * a producer filter that is defined in the `settings`, and is the same as using `settings.withProducerFilter`.
+   *
+   * Important: Note that this does not publish the endpoint, additional steps are needed!
+   */
+  def grpcReplication[Command, Event, State](
+      settings: ReplicationSettings[Command],
+      producerFilter: EventEnvelope[Event] => Boolean)(
+      replicatedBehaviorFactory: ReplicatedBehaviors[Command, Event, State] => Behavior[Command])(
+      implicit system: ActorSystem[?]): Replication[Command] =
+    grpcReplication[Command, Event, State](settings.withProducerFilter(producerFilter))(replicatedBehaviorFactory)
 
 }

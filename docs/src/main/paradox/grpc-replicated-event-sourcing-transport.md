@@ -191,7 +191,25 @@ By default, events from all Replicated Event Sourced entities are replicated.
 The same kind of filters as described in @ref:[Apache Pekko Projection gRPC Filters](grpc.md#filters) can be used for
 Replicated Event Sourcing.
 
+The producer filter is defined with `withProducerFilter` or `withProducerFilterTopicExpression` in
+@apidoc[ReplicationSettings]. The topic expression is described in
+@ref:[Producer topic filters](grpc.md#producer-topic-filters):
+
+Scala
+:  ```scala
+   settings.withProducerFilterTopicExpression("shop/+/cart")
+   ```
+
+Java
+:  ```java
+   settings.withProducerFilterTopicExpression("shop/+/cart");
+   ```
+
 Consumer defined filters are updated as described in @ref:[Apache Pekko Projection gRPC Consumer defined filter](grpc.md#consumer-defined-filter)
+
+A static consumer filter that doesn't change can be set with `withInitialConsumerFilter` in
+@apidoc[ReplicationSettings]. It is added to the consumer filter each time the replication is started on a node,
+so criteria that you have removed dynamically are added again.
 
 One thing to note is that `streamId` is always the same as the `entityType` when using Replicated Event Sourcing.
 

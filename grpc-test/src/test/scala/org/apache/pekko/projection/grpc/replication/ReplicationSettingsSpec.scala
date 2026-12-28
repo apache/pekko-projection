@@ -18,14 +18,19 @@ import pekko.actor.testkit.typed.scaladsl.ActorTestKit
 import pekko.actor.typed.ActorSystem
 import pekko.actor.typed.Behavior
 import pekko.actor.typed.scaladsl.Behaviors
+import pekko.grpc.GrpcClientSettings
 import pekko.japi.function.{ Function => JFunction }
 import pekko.persistence.query.NoOffset
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.typed.ReplicaId
+import pekko.projection.grpc.consumer.ConsumerFilter
 import pekko.projection.grpc.producer.EventProducerSettings
 import pekko.projection.grpc.replication.javadsl.{ Replica => JReplica }
 import pekko.projection.grpc.replication.javadsl.{ ReplicatedBehaviors => JReplicatedBehaviors }
 import pekko.projection.grpc.replication.javadsl.{ Replication => JReplication }
+import pekko.projection.grpc.replication.scaladsl.Replica
+import pekko.projection.grpc.replication.scaladsl.ReplicatedBehaviors
+import pekko.projection.grpc.replication.scaladsl.Replication
 import pekko.projection.grpc.replication.scaladsl.ReplicationProjectionProvider
 import pekko.projection.grpc.replication.scaladsl.ReplicationSettings
 import pekko.projection.grpc.replication.javadsl.{ ReplicationSettings => JReplicationSettings }
@@ -200,6 +205,165 @@ class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
           .withProducerFilter(filter)
           .asScala
           .replicatedEventOriginFilter shouldBe serviceSource.replicatedEventOriginFilter
+      } finally {
+        kit.shutdownTestKit()
+      }
+    }
+  }
+
+  "The filters in ReplicationSettings" should {
+    val clusterConfig = ConfigFactory.parseString("""
+      pekko.actor.provider = cluster
+      pekko.cluster.jmx.enabled = off
+      pekko.remote.artery.canonical.hostname = "127.0.0.1"
+      pekko.remote.artery.canonical.port = 0
+    """)
+
+    def envelope(entityType: String, event: String, tags: Set[String] = Set.empty): EventEnvelope[Any] =
+      new EventEnvelope[Any](
+        NoOffset,
+        s"$entityType|entity",
+        1L,
+        Some(event),
+        0L,
+        None,
+        entityType,
+        0,
+        filtered = false,
+        source = "",
+        tags = tags)
+
+    val noProjection: ReplicationProjectionProvider =
+      (_, _, _, _) => throw new AssertionError("The projection is not started in this test")
+
+    def scalaSettings(entityType: String, replicas: Set[Replica])(
+        implicit system: ActorSystem[?]): ReplicationSettings[MyCommand] =
+      ReplicationSettings[MyCommand](
+        entityType,
+        ReplicaId("local"),
+        EventProducerSettings(system).withTopicTagPrefix("area:"),
+        replicas,
+        1.second,
+        1,
+        noProjection)
+
+    def javaSettings(entityType: String, replicas: java.util.Set[JReplica])(
+        implicit system: ActorSystem[?]): JReplicationSettings[MyCommand] =
+      JReplicationSettings.create(
+        classOf[MyCommand],
+        entityType,
+        ReplicaId("local"),
+        EventProducerSettings(system).withTopicTagPrefix("area:"),
+        replicas,
+        Duration.ofSeconds(1),
+        1,
+        (_, _, _, _) => throw new AssertionError("The projection is not started in this test"))
+
+    val scalaBehaviorFactory: ReplicatedBehaviors[MyCommand, String, Unit] => Behavior[MyCommand] =
+      _ => Behaviors.empty[MyCommand]
+    val javaBehaviorFactory: JFunction[JReplicatedBehaviors[MyCommand, String, Unit], Behavior[MyCommand]] =
+      _ => Behaviors.empty[MyCommand]
+
+    "be used as the producer filter of the replication" in {
+      val kit = ActorTestKit("replication-settings-producer-filter", clusterConfig)
+      try {
+        implicit val system: ActorSystem[?] = kit.system
+
+        val predicateType = "settings-predicate"
+        val byPredicate = Replication.grpcReplication[MyCommand, String, Unit](
+          scalaSettings(predicateType, Set.empty).withProducerFilter[String](_.event == "include"))(
+          scalaBehaviorFactory)
+        byPredicate.eventProducerService.producerFilter(envelope(predicateType, "include")) shouldBe true
+        byPredicate.eventProducerService.producerFilter(envelope(predicateType, "exclude")) shouldBe false
+
+        val topicType = "settings-topic"
+        val byTopic = Replication.grpcReplication[MyCommand, String, Unit](
+          scalaSettings(topicType, Set.empty).withProducerFilterTopicExpression("site/+/cart"))(scalaBehaviorFactory)
+        val topicFilter = byTopic.eventProducerService.producerFilter
+        topicFilter(envelope(topicType, "a", Set("area:site/east/cart"))) shouldBe true
+        topicFilter(envelope(topicType, "b", Set("area:site/east/order"))) shouldBe false
+        // the topic tag prefix of the event producer settings is used
+        topicFilter(envelope(topicType, "c", Set("t:site/east/cart"))) shouldBe false
+        topicFilter(envelope(topicType, "d")) shouldBe false
+
+        // the filter parameter is the same as the filter in the settings, and replaces it
+        val parameterType = "settings-parameter"
+        val byParameter = Replication.grpcReplication[MyCommand, String, Unit](
+          scalaSettings(parameterType, Set.empty).withProducerFilterTopicExpression("site/#"),
+          (env: EventEnvelope[String]) => env.event == "include")(scalaBehaviorFactory)
+        byParameter.eventProducerService.producerFilter(envelope(parameterType, "include")) shouldBe true
+        byParameter.eventProducerService
+          .producerFilter(envelope(parameterType, "exclude", Set("area:site/east"))) shouldBe false
+
+        intercept[IllegalArgumentException] {
+          scalaSettings("invalid-topic", Set.empty).withProducerFilterTopicExpression("site/#/cart")
+        }
+      } finally {
+        kit.shutdownTestKit()
+      }
+    }
+
+    "be used as the producer filter of the Java replication" in {
+      val kit = ActorTestKit("java-replication-settings-producer-filter", clusterConfig)
+      try {
+        implicit val system: ActorSystem[?] = kit.system
+
+        val predicateType = "java-settings-predicate"
+        // a predicate of a supertype is accepted
+        val predicate: Predicate[AnyRef] = {
+          case env: EventEnvelope[?] => env.event == "include"
+          case _                     => false
+        }
+        val byPredicate = JReplication.grpcReplication(
+          javaSettings(predicateType, Collections.emptySet[JReplica]()).withProducerFilter[String](predicate),
+          javaBehaviorFactory,
+          system)
+        val predicateSource = byPredicate.eventProducerService.asScala
+        predicateSource.producerFilter(envelope(predicateType, "include")) shouldBe true
+        predicateSource.producerFilter(envelope(predicateType, "exclude")) shouldBe false
+
+        val topicType = "java-settings-topic"
+        val byTopic = JReplication.grpcReplication(
+          javaSettings(topicType, Collections.emptySet[JReplica]()).withProducerFilterTopicExpression("site/#"),
+          javaBehaviorFactory,
+          system)
+        val topicSource = byTopic.eventProducerService.asScala
+        topicSource.producerFilter(envelope(topicType, "a", Set("area:site/east/cart"))) shouldBe true
+        topicSource.producerFilter(envelope(topicType, "b", Set("area:other"))) shouldBe false
+        topicSource.producerFilter(envelope(topicType, "c", Set("t:site/east/cart"))) shouldBe false
+      } finally {
+        kit.shutdownTestKit()
+      }
+    }
+
+    "set the initial consumer filter when the replication is started" in {
+      val kit = ActorTestKit("replication-settings-initial-consumer-filter", clusterConfig)
+      try {
+        implicit val system: ActorSystem[?] = kit.system
+        val clientSettings = GrpcClientSettings.connectToServiceAt("127.0.0.1", 1).withTls(false)
+        val currentFilter = kit.createTestProbe[ConsumerFilter.CurrentFilter]()
+        val criteria =
+          Vector(ConsumerFilter.excludeAll, ConsumerFilter.IncludeTopics(Set("site/east/#")))
+
+        val scalaType = "initial-consumer-filter"
+        val noFilterYet = scalaSettings(scalaType, Set(Replica(ReplicaId("other"), 1, clientSettings)))
+        noFilterYet.initialConsumerFilter shouldBe empty
+        Replication.grpcReplication[MyCommand, String, Unit](noFilterYet.withInitialConsumerFilter(criteria))(
+          scalaBehaviorFactory)
+        ConsumerFilter(system).ref ! ConsumerFilter.GetFilter(scalaType, currentFilter.ref)
+        currentFilter.receiveMessage().criteria should contain theSameElementsAs criteria
+
+        val javaType = "java-initial-consumer-filter"
+        // a list of a criteria subtype is accepted
+        val topics: java.util.List[ConsumerFilter.IncludeTopics] =
+          Collections.singletonList(ConsumerFilter.IncludeTopics(Set("site/west/#")))
+        JReplication.grpcReplication(
+          javaSettings(javaType, Collections.singleton(JReplica.create(ReplicaId("other"), 1, clientSettings)))
+            .withInitialConsumerFilter(topics),
+          javaBehaviorFactory,
+          system)
+        ConsumerFilter(system).ref ! ConsumerFilter.GetFilter(javaType, currentFilter.ref)
+        currentFilter.receiveMessage().criteria shouldBe Seq(ConsumerFilter.IncludeTopics(Set("site/west/#")))
       } finally {
         kit.shutdownTestKit()
       }

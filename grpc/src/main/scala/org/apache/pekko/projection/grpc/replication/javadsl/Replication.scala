@@ -88,24 +88,6 @@ object Replication {
       settings: ReplicationSettings[Command],
       replicatedBehaviorFactory: JFunction[ReplicatedBehaviors[Command, Event, State], Behavior[Command]],
       system: ActorSystem[?]): Replication[Command] = {
-    val trueProducerFilter = new Predicate[EventEnvelope[Event]] {
-      override def test(env: EventEnvelope[Event]): Boolean = true
-    }
-    grpcReplication[Command, Event, State](settings, trueProducerFilter, replicatedBehaviorFactory, system)
-  }
-
-  /**
-   * Called to bootstrap the entity on each cluster node in each of the replicas.
-   *
-   * The producer predicate selects the envelopes included in the live producer stream.
-   *
-   * Important: Note that this does not publish the endpoint, additional steps are needed!
-   */
-  def grpcReplication[Command, Event, State](
-      settings: ReplicationSettings[Command],
-      producerFilter: Predicate[EventEnvelope[Event]],
-      replicatedBehaviorFactory: JFunction[ReplicatedBehaviors[Command, Event, State], Behavior[Command]],
-      system: ActorSystem[?]): Replication[Command] = {
 
     val scalaReplicationSettings = settings.toScala
 
@@ -132,12 +114,9 @@ object Replication {
               }))
           .toScala)
 
-    val scalaProducerFilter: EventEnvelope[Event] => Boolean = producerFilter.test
-
     val scalaRESOG =
       ReplicationImpl.grpcReplication[Command, Event, State](
         scalaReplicationSettings,
-        scalaProducerFilter,
         replicatedEntity)(system)
     val jEventProducerSource = EventProducerSource.fromScala(scalaRESOG.eventProducerService)
 
@@ -156,5 +135,23 @@ object Replication {
       override def toString: String = scalaRESOG.toString
     }
   }
+
+  /**
+   * Called to bootstrap the entity on each cluster node in each of the replicas.
+   *
+   * The producer predicate selects the envelopes included in the live producer stream. It replaces a producer
+   * filter that is defined in the `settings`, and is the same as using `settings.withProducerFilter`.
+   *
+   * Important: Note that this does not publish the endpoint, additional steps are needed!
+   */
+  def grpcReplication[Command, Event, State](
+      settings: ReplicationSettings[Command],
+      producerFilter: Predicate[EventEnvelope[Event]],
+      replicatedBehaviorFactory: JFunction[ReplicatedBehaviors[Command, Event, State], Behavior[Command]],
+      system: ActorSystem[?]): Replication[Command] =
+    grpcReplication[Command, Event, State](
+      settings.withProducerFilter[Event](producerFilter),
+      replicatedBehaviorFactory,
+      system)
 
 }

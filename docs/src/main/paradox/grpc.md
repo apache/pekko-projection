@@ -221,8 +221,14 @@ The include criteria can be a combination of:
 
 `IncludeTopics` is applied with the producer's topic prefix. It overrides a matching consumer exclude,
 but it does not override a producer filter or start a replay. Without an exclude, nonmatching events still pass.
-Use `RemoveIncludeTopics` to remove expressions. Only enable topic criteria after upgrading the producers and
-all nodes sharing the consumer filter state; older versions do not apply the new criteria.
+A lone `#` re-includes all excluded events, including those without a topic tag.
+Use `RemoveIncludeTopics` to remove expressions.
+
+@@@ warning
+Only enable topic criteria after upgrading the producers and all nodes sharing the consumer filter state.
+Older versions ignore the new criteria. An older producer still applies the exclude criteria, so events that
+the topic criteria should have re-included are not delivered, and they are not replayed after the upgrade.
+@@@
 
 #### Static consumer filters
 
