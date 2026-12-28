@@ -657,10 +657,13 @@ private[projection] class R2dbcOffsetStore(
         val remainingRecords = records.drop(batches * batchSize)
         if (remainingRecords.nonEmpty) {
           val statement = conn.createStatement(insertTimestampOffsetSql)
-          val boundStatement = remainingRecords.foldLeft(statement) { (stmt, rec) =>
-            stmt.add()
-            bindTimestampOffsetRecord(stmt, rec)
-          }
+          // Bind the first record before calling add() for the rest: the R2DBC SPI requires that all parameters are bound
+          // when add() is called. The PostgreSQL driver doesn't enforce that, but r2dbc-proxy fails without it.
+          val boundStatement =
+            remainingRecords.tail.foldLeft(bindTimestampOffsetRecord(statement, remainingRecords.head)) { (stmt, rec) =>
+              stmt.add()
+              bindTimestampOffsetRecord(stmt, rec)
+            }
           // This "batch" statement is not efficient, see issue #897
           R2dbcExecutor
             .updateBatchInTx(boundStatement)

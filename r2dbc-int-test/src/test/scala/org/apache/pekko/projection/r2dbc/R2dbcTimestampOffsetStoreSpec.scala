@@ -31,6 +31,7 @@ import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.query.typed.scaladsl.EventTimestampQuery
 import pekko.persistence.query.typed.scaladsl.LoadEventQuery
 import pekko.persistence.r2dbc.internal.EnvelopeOrigin
+import pekko.persistence.r2dbc.internal.R2dbcExecutor
 import pekko.persistence.typed.PersistenceId
 import pekko.projection.BySlicesSourceProvider
 import pekko.projection.ProjectionId
@@ -39,7 +40,9 @@ import pekko.projection.r2dbc.internal.OffsetPidSeqNr
 import pekko.projection.r2dbc.internal.R2dbcOffsetStore
 import pekko.projection.r2dbc.internal.R2dbcOffsetStore.Pid
 import pekko.projection.r2dbc.internal.R2dbcOffsetStore.SeqNr
+import pekko.projection.r2dbc.internal.R2dbcProjectionImpl
 import com.typesafe.config.ConfigFactory
+import io.r2dbc.proxy.ProxyConnectionFactory
 import org.scalatest.wordspec.AnyWordSpecLike
 import org.slf4j.LoggerFactory
 
@@ -83,13 +86,14 @@ class R2dbcTimestampOffsetStoreSpec
   private def createOffsetStore(
       projectionId: ProjectionId,
       customSettings: R2dbcProjectionSettings = settings,
-      eventTimestampQueryClock: TestClock = clock) =
+      eventTimestampQueryClock: TestClock = clock,
+      executor: R2dbcExecutor = r2dbcExecutor) =
     R2dbcOffsetStore.fromConfig(
       projectionId,
       Some(new TestTimestampSourceProvider(0, persistenceExt.numberOfSlices - 1, eventTimestampQueryClock)),
       system,
       customSettings,
-      r2dbcExecutor)(databaseExecutionContext)
+      executor)(databaseExecutionContext)
 
   def createEnvelope(pid: Pid, seqNr: SeqNr, timestamp: Instant, event: String): EventEnvelope[String] = {
     val entityType = PersistenceId.extractEntityType(pid)
@@ -282,6 +286,35 @@ class R2dbcTimestampOffsetStoreSpec
       offsetStore.getState().byPid("p4").seqNr shouldBe 9L
       offsetStore.getState().byPid("p5").seqNr shouldBe 1L
       offsetStore.getState().byPid("p6").seqNr shouldBe 6L
+    }
+
+    "save several TimestampOffsets with a connection factory that is proxied by r2dbc-proxy" in {
+      // r2dbc-proxy is what the OpenTelemetry Java agent instruments R2DBC with. Unlike the PostgreSQL driver, it
+      // requires that the parameters are bound before Statement.add is called, as the R2DBC SPI does.
+      val connectionFactory = R2dbcProjectionImpl.connectionFactory(settings, ConfigFactory.empty())
+      val proxiedExecutor = R2dbcProjectionImpl.createR2dbcExecutor(
+        ProxyConnectionFactory.builder(connectionFactory).build(),
+        settings,
+        ConfigFactory.empty())
+
+      val projectionId = genRandomProjectionId()
+      val offsetStore = createOffsetStore(projectionId, executor = proxiedExecutor)
+
+      tick()
+      val offset1 = TimestampOffset(clock.instant(), Map("p1" -> 3L))
+      tick()
+      val offset2 = TimestampOffset(clock.instant(), Map("p2" -> 1L))
+      // fewer than offset-batch-size, so that they are not inserted with a multi-row insert
+      val offsets = Vector(OffsetPidSeqNr(offset1, "p1", 3L), OffsetPidSeqNr(offset2, "p2", 1L))
+      settings.offsetBatchSize should be > offsets.size
+
+      offsetStore.saveOffsets(offsets).futureValue
+
+      // read what was stored, and not the state of the store that saved it
+      val otherOffsetStore = createOffsetStore(projectionId)
+      otherOffsetStore.readOffset[TimestampOffset]().futureValue shouldBe Some(offset2)
+      otherOffsetStore.getState().byPid("p1").seqNr shouldBe 3L
+      otherOffsetStore.getState().byPid("p2").seqNr shouldBe 1L
     }
 
     "not update when earlier seqNr" in {

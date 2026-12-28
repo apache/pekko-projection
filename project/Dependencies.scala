@@ -77,6 +77,7 @@ object Dependencies {
     // the version that pekko-persistence-r2dbc is built against
     val r2dbcMariadb = "org.mariadb" % "r2dbc-mariadb" % "1.4.2" // ApacheV2
     val r2dbcH2 = "io.r2dbc" % "r2dbc-h2" % "1.1.0.RELEASE" // ApacheV2
+    val r2dbcProxy = "io.r2dbc" % "r2dbc-proxy" % "1.1.8.RELEASE" // ApacheV2
   }
 
   object Test {
@@ -124,6 +125,7 @@ object Dependencies {
     val r2dbcMysql = Compile.r2dbcMysql % "test"
     val r2dbcMariadb = Compile.r2dbcMariadb % "test"
     val r2dbcH2 = Compile.r2dbcH2 % "test"
+    val r2dbcProxy = Compile.r2dbcProxy % "test"
   }
 
   object Examples {
@@ -293,6 +295,7 @@ object Dependencies {
       Test.r2dbcMysql,
       Test.r2dbcMariadb,
       Test.r2dbcH2,
+      Test.r2dbcProxy,
       // the H2 version that pekko-persistence-r2dbc is built against; EPL 1.0 or MPL 2.0
       Test.h2Driver,
       Test.pekkoSerializationJackson,
