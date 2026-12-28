@@ -57,11 +57,11 @@ object JdbcProjection {
   def exactlyOnce[Offset, Envelope, S <: JdbcSession](
       projectionId: ProjectionId,
       sourceProvider: SourceProvider[Offset, Envelope],
-      sessionCreator: Supplier[S],
-      handler: Supplier[JdbcHandler[Envelope, S]],
+      sessionCreator: Supplier[? <: S],
+      handler: Supplier[? <: JdbcHandler[Envelope, S]],
       system: ActorSystem[?]): ExactlyOnceProjection[Offset, Envelope] = {
 
-    val sessionFactory = () => sessionCreator.get()
+    val sessionFactory: () => S = () => sessionCreator.get()
     val javaSourceProvider = new SourceProviderAdapter(sourceProvider)
     val offsetStore = JdbcProjectionImpl.createOffsetStore(sessionFactory)(system)
 
@@ -100,11 +100,11 @@ object JdbcProjection {
   def atLeastOnce[Offset, Envelope, S <: JdbcSession](
       projectionId: ProjectionId,
       sourceProvider: SourceProvider[Offset, Envelope],
-      sessionCreator: Supplier[S],
-      handler: Supplier[JdbcHandler[Envelope, S]],
+      sessionCreator: Supplier[? <: S],
+      handler: Supplier[? <: JdbcHandler[Envelope, S]],
       system: ActorSystem[?]): AtLeastOnceProjection[Offset, Envelope] = {
 
-    val sessionFactory = () => sessionCreator.get()
+    val sessionFactory: () => S = () => sessionCreator.get()
     val offsetStore = JdbcProjectionImpl.createOffsetStore(sessionFactory)(system)
 
     val adaptedHandler =
@@ -143,11 +143,11 @@ object JdbcProjection {
   def atLeastOnceAsync[Offset, Envelope, S <: JdbcSession](
       projectionId: ProjectionId,
       sourceProvider: SourceProvider[Offset, Envelope],
-      sessionCreator: Supplier[S],
-      handler: Supplier[Handler[Envelope]],
+      sessionCreator: Supplier[? <: S],
+      handler: Supplier[? <: Handler[Envelope]],
       system: ActorSystem[?]): AtLeastOnceProjection[Offset, Envelope] = {
 
-    val sessionFactory = () => sessionCreator.get()
+    val sessionFactory: () => S = () => sessionCreator.get()
     val offsetStore = JdbcProjectionImpl.createOffsetStore(sessionFactory)(system)
 
     new JdbcProjectionImpl(
@@ -175,11 +175,11 @@ object JdbcProjection {
   def groupedWithin[Offset, Envelope, S <: JdbcSession](
       projectionId: ProjectionId,
       sourceProvider: SourceProvider[Offset, Envelope],
-      sessionCreator: Supplier[S],
-      handler: Supplier[JdbcHandler[java.util.List[Envelope], S]],
+      sessionCreator: Supplier[? <: S],
+      handler: Supplier[? <: JdbcHandler[java.util.List[Envelope], S]],
       system: ActorSystem[?]): GroupedProjection[Offset, Envelope] = {
 
-    val sessionFactory = () => sessionCreator.get()
+    val sessionFactory: () => S = () => sessionCreator.get()
     val javaSourceProvider = new SourceProviderAdapter(sourceProvider)
     val offsetStore = JdbcProjectionImpl.createOffsetStore(sessionFactory)(system)
 
@@ -221,11 +221,11 @@ object JdbcProjection {
   def groupedWithinAsync[Offset, Envelope, S <: JdbcSession](
       projectionId: ProjectionId,
       sourceProvider: SourceProvider[Offset, Envelope],
-      sessionCreator: Supplier[S],
-      handler: Supplier[Handler[java.util.List[Envelope]]],
+      sessionCreator: Supplier[? <: S],
+      handler: Supplier[? <: Handler[java.util.List[Envelope]]],
       system: ActorSystem[?]): GroupedProjection[Offset, Envelope] = {
 
-    val sessionFactory = () => sessionCreator.get()
+    val sessionFactory: () => S = () => sessionCreator.get()
     val javaSourceProvider = new SourceProviderAdapter(sourceProvider)
     val offsetStore = JdbcProjectionImpl.createOffsetStore(sessionFactory)(system)
 
@@ -265,11 +265,11 @@ object JdbcProjection {
   def atLeastOnceFlow[Offset, Envelope, S <: JdbcSession](
       projectionId: ProjectionId,
       sourceProvider: SourceProvider[Offset, Envelope],
-      sessionCreator: Supplier[S],
+      sessionCreator: Supplier[? <: S],
       handler: FlowWithContext[Envelope, ProjectionContext, Done, ProjectionContext, ?],
       system: ActorSystem[?]): AtLeastOnceFlowProjection[Offset, Envelope] = {
 
-    val sessionFactory = () => sessionCreator.get()
+    val sessionFactory: () => S = () => sessionCreator.get()
     val javaSourceProvider = new SourceProviderAdapter(sourceProvider)
     val offsetStore = JdbcProjectionImpl.createOffsetStore(sessionFactory)(system)
 

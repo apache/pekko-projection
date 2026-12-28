@@ -92,7 +92,7 @@ private[projection] class TestProjectionImpl[Offset, Envelope] private[projectio
   def withOffsetStoreFactory(factory: () => TestOffsetStore[Offset]): TestProjectionImpl[Offset, Envelope] =
     copy(offsetStoreFactory = factory)
 
-  override def withOffsetStoreFactory(factory: Supplier[pekko.projection.testkit.javadsl.TestOffsetStore[Offset]])
+  override def withOffsetStoreFactory(factory: Supplier[? <: pekko.projection.testkit.javadsl.TestOffsetStore[Offset]])
       : javadsl.TestProjection[Offset, Envelope] =
     withOffsetStoreFactory(() => new TestOffsetStoreAdapter(factory.get()))
 

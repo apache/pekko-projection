@@ -73,7 +73,7 @@ trait Replication[Command] {
    * Shortcut for creating EntityRefs for the sharded Replicated Event Sourced entities for
    * sending commands.
    */
-  def entityRefFactory: String => EntityRef[Command]
+  def entityRefFactory: java.util.function.Function[String, EntityRef[Command]]
 }
 
 @ApiMayChange
@@ -86,7 +86,7 @@ object Replication {
    */
   def grpcReplication[Command, Event, State](
       settings: ReplicationSettings[Command],
-      replicatedBehaviorFactory: JFunction[ReplicatedBehaviors[Command, Event, State], Behavior[Command]],
+      replicatedBehaviorFactory: JFunction[? >: ReplicatedBehaviors[Command, Event, State], ? <: Behavior[Command]],
       system: ActorSystem[?]): Replication[Command] = {
 
     val scalaReplicationSettings = settings.toScala
@@ -101,7 +101,7 @@ object Replication {
               { (entityContext: EntityContext[Command]) =>
                 val replicationId =
                   ReplicationId(entityContext.getEntityTypeKey.name, entityContext.getEntityId, settings.selfReplicaId)
-                replicatedBehaviorFactory.apply(factory =>
+                val replicatedBehaviors: ReplicatedBehaviors[Command, Event, State] = factory =>
                   ReplicatedEventSourcing.externalReplication(
                     replicationId,
                     scalaReplicationSettings.otherReplicas.map(_.replicaId) + settings.selfReplicaId)(
@@ -110,7 +110,9 @@ object Replication {
                         .apply(replicationContext.asInstanceOf[ReplicationContext])
                         .createEventSourcedBehavior()
                         // MEH
-                        .withReplication(replicationContext.asInstanceOf[ReplicationContextImpl])))
+                        .withReplication(replicationContext.asInstanceOf[ReplicationContextImpl]))
+                val behavior: Behavior[Command] = replicatedBehaviorFactory.apply(replicatedBehaviors)
+                behavior
               }))
           .toScala)
 
@@ -129,7 +131,7 @@ object Replication {
       override def entityTypeKey: EntityTypeKey[Command] =
         scalaRESOG.entityTypeKey.asJava
 
-      override def entityRefFactory: String => EntityRef[Command] =
+      override def entityRefFactory: java.util.function.Function[String, EntityRef[Command]] =
         (entityId: String) => scalaRESOG.entityRefFactory.apply(entityId).asJava
 
       override def toString: String = scalaRESOG.toString
@@ -146,8 +148,8 @@ object Replication {
    */
   def grpcReplication[Command, Event, State](
       settings: ReplicationSettings[Command],
-      producerFilter: Predicate[EventEnvelope[Event]],
-      replicatedBehaviorFactory: JFunction[ReplicatedBehaviors[Command, Event, State], Behavior[Command]],
+      producerFilter: Predicate[? >: EventEnvelope[Event]],
+      replicatedBehaviorFactory: JFunction[? >: ReplicatedBehaviors[Command, Event, State], ? <: Behavior[Command]],
       system: ActorSystem[?]): Replication[Command] =
     grpcReplication[Command, Event, State](
       settings.withProducerFilter[Event](producerFilter),

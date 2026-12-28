@@ -20,8 +20,6 @@ import pekko.projection.OffsetVerification
 import pekko.projection.javadsl.VerifiableSourceProvider
 import pekko.projection.testkit.internal.TestSourceProviderImpl
 
-import scala.jdk.FunctionConverters._
-
 @ApiMayChange
 object TestSourceProvider {
 
@@ -33,10 +31,10 @@ object TestSourceProvider {
    */
   def create[Offset, Envelope](
       sourceEvents: pekko.stream.javadsl.Source[Envelope, NotUsed],
-      extractOffset: java.util.function.Function[Envelope, Offset]): TestSourceProvider[Offset, Envelope] =
+      extractOffset: java.util.function.Function[? >: Envelope, ? <: Offset]): TestSourceProvider[Offset, Envelope] =
     new TestSourceProviderImpl[Offset, Envelope](
       sourceEvents = sourceEvents.asScala,
-      extractOffsetFn = extractOffset.asScala,
+      extractOffsetFn = (envelope: Envelope) => extractOffset.apply(envelope),
       extractCreationTimeFn = (_: Envelope) => 0L,
       verifyOffsetFn = (_: Offset) => OffsetVerification.VerificationSuccess,
       startSourceFromFn = (_: Offset, _: Offset) => false,
@@ -49,7 +47,8 @@ abstract class TestSourceProvider[Offset, Envelope] extends VerifiableSourceProv
    * A user-defined function to extract the event creation time from an envelope.
    */
   def withExtractCreationTimeFunction(
-      extractCreationTimeFn: java.util.function.Function[Envelope, Long]): TestSourceProvider[Offset, Envelope]
+      extractCreationTimeFn: java.util.function.Function[? >: Envelope, java.lang.Long])
+      : TestSourceProvider[Offset, Envelope]
 
   /**
    * Allow the `sourceEvents` Source to complete or stay open indefinitely.
@@ -59,7 +58,8 @@ abstract class TestSourceProvider[Offset, Envelope] extends VerifiableSourceProv
   /**
    * A user-defined function to verify offsets.
    */
-  def withOffsetVerification(offsetVerificationFn: java.util.function.Function[Offset, OffsetVerification])
+  def withOffsetVerification(
+      offsetVerificationFn: java.util.function.Function[? >: Offset, ? <: OffsetVerification])
       : TestSourceProvider[Offset, Envelope]
 
   /**
@@ -68,6 +68,7 @@ abstract class TestSourceProvider[Offset, Envelope] extends VerifiableSourceProv
    *
    * First parameter: Last offset processed. Second parameter this envelope's offset from `sourceEvents`.
    */
-  def withStartSourceFrom(startSourceFromFn: java.util.function.BiFunction[Offset, Offset, java.lang.Boolean])
+  def withStartSourceFrom(
+      startSourceFromFn: java.util.function.BiFunction[? >: Offset, ? >: Offset, java.lang.Boolean])
       : TestSourceProvider[Offset, Envelope]
 }

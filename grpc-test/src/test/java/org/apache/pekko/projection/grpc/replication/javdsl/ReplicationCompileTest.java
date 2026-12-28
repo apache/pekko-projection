@@ -17,6 +17,7 @@ import org.apache.pekko.Done;
 import org.apache.pekko.NotUsed;
 import org.apache.pekko.actor.typed.ActorSystem;
 import org.apache.pekko.actor.typed.Behavior;
+import org.apache.pekko.cluster.sharding.typed.javadsl.EntityRef;
 import org.apache.pekko.grpc.GrpcClientSettings;
 import org.apache.pekko.grpc.javadsl.ServiceHandler;
 import org.apache.pekko.http.javadsl.Http;
@@ -26,7 +27,9 @@ import org.apache.pekko.http.javadsl.model.HttpResponse;
 import org.apache.pekko.japi.function.Function;
 import org.apache.pekko.persistence.query.Offset;
 import org.apache.pekko.persistence.query.typed.EventEnvelope;
+import org.apache.pekko.persistence.typed.PersistenceId;
 import org.apache.pekko.persistence.typed.ReplicaId;
+import org.apache.pekko.persistence.typed.javadsl.EventSourcedBehavior;
 import org.apache.pekko.projection.ProjectionContext;
 import org.apache.pekko.projection.ProjectionId;
 import org.apache.pekko.projection.grpc.consumer.ConsumerFilter;
@@ -63,6 +66,19 @@ public class ReplicationCompileTest {
           replicationContext -> {
             throw new UnsupportedOperationException("just a dummy factory method");
           });
+    }
+
+    static Behavior<MyCommand> createFromPretypedFactory(
+        ReplicatedBehaviors<MyCommand, Void, Void> replicatedBehaviors,
+        Function<Object, MyEventSourcedBehavior> factory) {
+      // consumes a supertype of ReplicationContext and returns a subtype of EventSourcedBehavior
+      return replicatedBehaviors.setup(factory);
+    }
+  }
+
+  abstract static class MyEventSourcedBehavior extends EventSourcedBehavior<MyCommand, Void, Void> {
+    MyEventSourcedBehavior(PersistenceId persistenceId) {
+      super(persistenceId);
     }
   }
 
@@ -131,6 +147,36 @@ public class ReplicationCompileTest {
 
     Replication<MyCommand> replication =
         Replication.grpcReplication(settingsWithFilters, MyReplicatedBehavior::create, system);
+
+    // collections, functions and predicates that are declared with a subtype or a supertype of
+    // what the API asks for are accepted
+    Set<? extends Replica> wildcardReplicas = otherReplicas;
+    ReplicationSettings<MyCommand> settingsFromWildcardReplicas =
+        ReplicationSettings.<MyCommand>create(
+                MyCommand.class,
+                "my-entity",
+                ReplicaId.apply("DCA"),
+                EventProducerSettings.apply(system),
+                wildcardReplicas,
+                Duration.ofSeconds(10),
+                8,
+                projectionProvider)
+            .withOtherReplicas(wildcardReplicas);
+    Function<Object, Behavior<MyCommand>> pretypedBehaviorFactory =
+        replicatedBehaviors -> {
+          throw new UnsupportedOperationException("just a dummy factory method");
+        };
+    java.util.function.Predicate<Object> pretypedProducerFilter = envelope -> true;
+    Replication<MyCommand> pretypedReplication =
+        Replication.<MyCommand, String, Void>grpcReplication(
+            settingsFromWildcardReplicas, pretypedProducerFilter, pretypedBehaviorFactory, system);
+
+    // Java types rather than Scala types are returned
+    java.util.function.Function<String, EntityRef<MyCommand>> entityRefFactory =
+        replication.entityRefFactory();
+    EntityRef<MyCommand> entityRef = entityRefFactory.apply("entity-1");
+    Optional<org.apache.pekko.grpc.javadsl.Metadata> queryMetadata =
+        otherReplicas.iterator().next().getAdditionalQueryRequestMetadata();
 
     // bind a single handler endpoint
     Function<HttpRequest, CompletionStage<HttpResponse>> handler =

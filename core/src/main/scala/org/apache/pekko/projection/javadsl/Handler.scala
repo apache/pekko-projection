@@ -15,6 +15,7 @@ package org.apache.pekko.projection.javadsl
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.function.{ Function => JFunction }
 
 import org.apache.pekko
 import pekko.Done
@@ -30,11 +31,12 @@ object Handler {
    * Handler that can be defined from a simple function
    */
   @InternalApi
-  private class HandlerFunction[Envelope](handler: Envelope => CompletionStage[Done]) extends Handler[Envelope] {
-    override def process(envelope: Envelope): CompletionStage[Done] = handler(envelope)
+  private class HandlerFunction[Envelope](handler: JFunction[? >: Envelope, ? <: CompletionStage[Done]])
+      extends Handler[Envelope] {
+    override def process(envelope: Envelope): CompletionStage[Done] = handler.apply(envelope)
   }
 
-  def fromFunction[Envelope](handler: Envelope => CompletionStage[Done]): Handler[Envelope] =
+  def fromFunction[Envelope](handler: JFunction[? >: Envelope, ? <: CompletionStage[Done]]): Handler[Envelope] =
     new HandlerFunction(handler)
 }
 

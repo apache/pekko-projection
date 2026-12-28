@@ -82,6 +82,48 @@ public class ProducerCompileTest {
         Http.get(system).newServerAt("127.0.0.1", 8080).bind(service);
   }
 
+  // functions, predicates and collections that are declared with a subtype or a supertype of what
+  // the API asks for are accepted
+  public static void pretypedArguments(
+      ActorSystem<?> system, EventProducerInterceptor interceptor) {
+    java.util.function.Function<Number, CompletableFuture<Optional<String>>> asyncMapper =
+        event -> CompletableFuture.completedFuture(Optional.of(event.toString()));
+    java.util.function.Function<Number, Optional<String>> mapper =
+        event -> Optional.of(event.toString());
+    java.util.function.Function<EventEnvelope<?>, CompletableFuture<Optional<String>>>
+        asyncEnvelopeMapper =
+            envelope -> CompletableFuture.completedFuture(Optional.of(envelope.persistenceId()));
+    java.util.function.Function<Object, CompletableFuture<Optional<String>>> asyncOrElseMapper =
+        event -> CompletableFuture.completedFuture(Optional.of(event.toString()));
+    java.util.function.Function<Object, Optional<String>> orElseMapper =
+        event -> Optional.of(event.toString());
+    java.util.function.Function<Object, CompletableFuture<Optional<String>>>
+        asyncEnvelopeOrElseMapper =
+            envelope -> CompletableFuture.completedFuture(Optional.<String>empty());
+
+    Transformation transformation =
+        Transformation.empty()
+            .<Integer, CharSequence>registerAsyncMapper(Integer.class, asyncMapper)
+            .<Long, CharSequence>registerMapper(Long.class, mapper)
+            .<Short, CharSequence>registerAsyncEnvelopeMapper(Short.class, asyncEnvelopeMapper)
+            .registerAsyncOrElseMapper(asyncOrElseMapper)
+            .registerOrElseMapper(orElseMapper)
+            .registerAsyncEnvelopeOrElseMapper(asyncEnvelopeOrElseMapper);
+
+    java.util.function.Predicate<Object> producerFilter = envelope -> true;
+    EventProducerSource source =
+        new EventProducerSource(
+                "ShoppingCart", "cart", transformation, EventProducerSettings.apply(system))
+            .<Integer>withProducerFilter(producerFilter);
+
+    Optional<EventProducerInterceptor> pretypedInterceptor = Optional.of(interceptor);
+    Function<HttpRequest, CompletionStage<HttpResponse>> service =
+        EventProducer.grpcServiceHandler(system, Set.of(source), pretypedInterceptor);
+    Optional<? extends EventProducerInterceptor> wildcardInterceptor = pretypedInterceptor;
+    Function<HttpRequest, CompletionStage<HttpResponse>> wildcardService =
+        EventProducer.grpcServiceHandler(system, Set.of(source), wildcardInterceptor);
+  }
+
   public static EventProducerSource snapshotSource(ActorSystem<?> system) {
     java.util.function.Function<Number, String> transform = count -> "cart restored: " + count;
     return new EventProducerSource(

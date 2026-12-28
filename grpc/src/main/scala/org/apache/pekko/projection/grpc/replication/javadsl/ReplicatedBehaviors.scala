@@ -29,5 +29,6 @@ import pekko.persistence.typed.javadsl.ReplicationContext
  */
 @ApiMayChange
 abstract class ReplicatedBehaviors[Command, Event, State] {
-  def setup(factory: JFunction[ReplicationContext, EventSourcedBehavior[Command, Event, State]]): Behavior[Command]
+  def setup(factory: JFunction[? >: ReplicationContext, ? <: EventSourcedBehavior[Command, Event, State]])
+      : Behavior[Command]
 }

@@ -26,8 +26,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.apache.pekko.Done;
@@ -242,6 +244,64 @@ public class JdbcProjectionTest {
         buffer.append(envelope.message()).append("|");
       }
     }
+  }
+
+  static class GenericSessionHandler extends JdbcHandler<Envelope, JdbcSession> {
+    final List<String> messages = new CopyOnWriteArrayList<>();
+
+    @Override
+    public void process(JdbcSession session, Envelope envelope) {
+      messages.add(envelope.message());
+    }
+  }
+
+  @Test
+  public void exactlyOnceShouldAcceptPretypedSuppliers() {
+    String entityId = UUID.randomUUID().toString();
+    ProjectionId projectionId = genRandomProjectionId();
+
+    GenericSessionHandler handler = new GenericSessionHandler();
+    // the session supplier and the handler supplier are both declared with subtypes
+    Supplier<PureJdbcSession> sessionSupplier = jdbcSessionCreator;
+    Supplier<GenericSessionHandler> handlerSupplier = () -> handler;
+
+    Projection<Envelope> projection =
+        JdbcProjection.exactlyOnce(
+            projectionId,
+            sourceProvider(entityId),
+            sessionSupplier,
+            handlerSupplier,
+            testKit.system());
+
+    projectionTestKit.run(
+        projection,
+        () -> assertEquals(List.of("abc", "def", "ghi", "jkl", "mno", "pqr"), handler.messages));
+
+    assertStoredOffset(projectionId, 6L);
+  }
+
+  @Test
+  public void handlerFromFunctionShouldAcceptPretypedFunction() {
+    String entityId = UUID.randomUUID().toString();
+    ProjectionId projectionId = genRandomProjectionId();
+
+    List<Object> processed = new CopyOnWriteArrayList<>();
+    // consumes supertypes of the session and of the envelope
+    BiConsumer<JdbcSession, Object> process = (session, envelope) -> processed.add(envelope);
+    JdbcHandler<Envelope, PureJdbcSession> handler = JdbcHandler.fromFunction(process);
+
+    Projection<Envelope> projection =
+        JdbcProjection.atLeastOnce(
+                projectionId,
+                sourceProvider(entityId),
+                jdbcSessionCreator,
+                () -> handler,
+                testKit.system())
+            .withSaveOffset(1, Duration.ZERO);
+
+    projectionTestKit.run(projection, () -> assertEquals(6, processed.size()));
+
+    assertStoredOffset(projectionId, 6L);
   }
 
   @Test

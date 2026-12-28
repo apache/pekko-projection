@@ -43,7 +43,9 @@ object R2dbcSession {
    *
    * @since 2.0.0
    */
-  def withSession[A](system: ActorSystem[?], fun: JFunction[R2dbcSession, CompletionStage[A]]): CompletionStage[A] =
+  def withSession[A](
+      system: ActorSystem[?],
+      fun: JFunction[? >: R2dbcSession, ? <: CompletionStage[A]]): CompletionStage[A] =
     scaladsl.R2dbcSession.withSession(system)(adaptFun(fun)).asJava
 
   /**
@@ -57,13 +59,15 @@ object R2dbcSession {
   def withSession[A](
       system: ActorSystem[?],
       connectionFactoryConfigPath: String,
-      fun: JFunction[R2dbcSession, CompletionStage[A]]): CompletionStage[A] =
+      fun: JFunction[? >: R2dbcSession, ? <: CompletionStage[A]]): CompletionStage[A] =
     scaladsl.R2dbcSession.withSession(system, connectionFactoryConfigPath)(adaptFun(fun)).asJava
 
   private def adaptFun[A](
-      fun: JFunction[R2dbcSession, CompletionStage[A]]): scaladsl.R2dbcSession => Future[A] = { scaladslSession =>
-    val javadslSession = new R2dbcSession(scaladslSession.connection)(scaladslSession.ec, scaladslSession.system)
-    fun(javadslSession).asScala
+      fun: JFunction[? >: R2dbcSession, ? <: CompletionStage[A]]): scaladsl.R2dbcSession => Future[A] = {
+    scaladslSession =>
+      val javadslSession = new R2dbcSession(scaladslSession.connection)(scaladslSession.ec, scaladslSession.system)
+      val result: CompletionStage[A] = fun.apply(javadslSession)
+      result.asScala
   }
 
 }
@@ -77,14 +81,14 @@ final class R2dbcSession(connection: Connection)(implicit ec: ExecutionContext, 
   def updateOne(statement: Statement): CompletionStage[java.lang.Long] =
     R2dbcExecutor.updateOneInTx(statement).map(java.lang.Long.valueOf)(ExecutionContext.parasitic).asJava
 
-  def update(statements: java.util.List[Statement]): CompletionStage[java.util.List[java.lang.Long]] =
-    R2dbcExecutor.updateInTx(statements.asScala.toVector).map(results =>
+  def update(statements: java.util.List[? <: Statement]): CompletionStage[java.util.List[java.lang.Long]] =
+    R2dbcExecutor.updateInTx(statements.asScala.iterator.to(Vector)).map(results =>
       results.map(java.lang.Long.valueOf).asJava).asJava
 
-  def selectOne[A](statement: Statement)(mapRow: Row => A): CompletionStage[Optional[A]] =
-    R2dbcExecutor.selectOneInTx(statement, mapRow).map(_.toJava)(ExecutionContext.parasitic).asJava
+  def selectOne[A](statement: Statement, mapRow: JFunction[? >: Row, ? <: A]): CompletionStage[Optional[A]] =
+    R2dbcExecutor.selectOneInTx[A](statement, row => mapRow.apply(row)).map(_.toJava)(ExecutionContext.parasitic).asJava
 
-  def select[A](statement: Statement)(mapRow: Row => A): CompletionStage[java.util.List[A]] =
-    R2dbcExecutor.selectInTx(statement, mapRow).map(_.asJava).asJava
+  def select[A](statement: Statement, mapRow: JFunction[? >: Row, ? <: A]): CompletionStage[java.util.List[A]] =
+    R2dbcExecutor.selectInTx[A](statement, row => mapRow.apply(row)).map(_.asJava).asJava
 
 }

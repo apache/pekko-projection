@@ -88,7 +88,7 @@ final class EventProducerSource private (
     withProducerFilter[Any](TopicFilter(topicExpression, settings.topicTagPrefix).apply)
 
   def withProducerFilter[Event](
-      producerFilter: Predicate[EventEnvelope[Event]]): EventProducerSource =
+      producerFilter: Predicate[? >: EventEnvelope[Event]]): EventProducerSource =
     new EventProducerSource(
       entityType,
       streamId,
