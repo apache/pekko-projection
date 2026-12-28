@@ -300,46 +300,51 @@ private[projection] object R2dbcProjectionImpl {
             case (env, Accepted) => env
           }
 
-          // A rejected envelope from backtracking fails the whole group. If the group is then skipped, the offsets of
-          // its accepted envelopes must still be stored. Otherwise later events of those persistence ids would be
-          // rejected too, and that would spread to other persistence ids via their groups.
-          setFailed(acceptedEnvelopes)
-
-          isAcceptedEnvelopes.foreach {
+          // A rejected envelope from backtracking, without replay support, fails the whole group. That is done after
+          // the accepted envelopes of the group have been handled and their offsets stored. Otherwise a gap that is
+          // never filled would also lose the accepted envelopes of every later group with an envelope of that
+          // persistence id.
+          val notReplayed = isAcceptedEnvelopes.flatMap {
             case (env, RejectedSeqNr) =>
               triggerReplayIfPossible(sourceProvider, offsetStore, env)
+              None
             case (env, RejectedBacktrackingSeqNr) =>
-              if (triggerReplayIfPossible(sourceProvider, offsetStore, env))
-                FutureDone
-              else
-                throwRejectedEnvelope(sourceProvider, env)
+              if (triggerReplayIfPossible(sourceProvider, offsetStore, env)) None
+              else Some(env)
             case _ =>
+              None
           }
-          // no rejected envelope failed the group
-          clearFailed()
 
-          if (acceptedEnvelopes.isEmpty) {
-            FutureDone
-          } else {
-            Future.sequence(acceptedEnvelopes.map(env => loadEnvelope(env, sourceProvider))).flatMap {
-              loadedEnvelopes =>
-                val offsets = loadedEnvelopes.iterator.map(extractOffsetPidSeqNr(sourceProvider, _)).toVector
-                val filteredEnvelopes = loadedEnvelopes.filterNot(isFilteredEvent)
-                if (filteredEnvelopes.isEmpty) {
-                  offsetStore.saveOffsets(offsets)
-                } else {
-                  // all accepted envelopes of the group, also the filtered events that are not seen by the handler
-                  trackFailed(loadedEnvelopes) {
-                    r2dbcExecutor.withConnection("grouped handler") { conn =>
-                      // run users handler
-                      val session = new R2dbcSession(conn)
-                      delegate.process(session, filteredEnvelopes).flatMap { _ =>
-                        offsetStore.saveOffsetsInTx(conn, offsets)
+          val processAccepted =
+            if (acceptedEnvelopes.isEmpty) {
+              FutureDone
+            } else {
+              // All accepted envelopes of the group, also the filtered events that are not seen by the handler. They are
+              // tracked before they are loaded, so that their offsets are stored when the group is skipped because one
+              // of them could not be loaded.
+              trackFailed(acceptedEnvelopes) {
+                Future.sequence(acceptedEnvelopes.map(env => loadEnvelope(env, sourceProvider))).flatMap {
+                  loadedEnvelopes =>
+                    val offsets = loadedEnvelopes.iterator.map(extractOffsetPidSeqNr(sourceProvider, _)).toVector
+                    val filteredEnvelopes = loadedEnvelopes.filterNot(isFilteredEvent)
+                    if (filteredEnvelopes.isEmpty) {
+                      offsetStore.saveOffsets(offsets)
+                    } else {
+                      r2dbcExecutor.withConnection("grouped handler") { conn =>
+                        // run users handler
+                        val session = new R2dbcSession(conn)
+                        delegate.process(session, filteredEnvelopes).flatMap { _ =>
+                          offsetStore.saveOffsetsInTx(conn, offsets)
+                        }
                       }
                     }
-                  }
                 }
+              }
             }
+
+          notReplayed.headOption match {
+            case Some(env) => processAccepted.map(_ => throwRejectedEnvelope(sourceProvider, env))
+            case None      => processAccepted
           }
         }
       }
@@ -585,10 +590,10 @@ private[projection] object R2dbcProjectionImpl {
    * The offset of a skipped envelope is only saved if it is inflight, and later envelopes for the same persistence id
    * are rejected if there is a gap in the sequence numbers. An envelope that was accepted, but then skipped by the
    * recovery strategy because the user handler failed, must therefore also be added as inflight. For a grouped handler
-   * that is all accepted envelopes of the group, also when the group failed because of a rejected envelope in it.
+   * that is all accepted envelopes of the group, also when one of them could not be loaded.
    *
    * Envelopes that were rejected are not added, because that would hide missing events. A single envelope that could not
-   * be loaded, or the envelopes of a group where one could not be loaded, are not added either.
+   * be loaded, when the handler is not grouped, is not added either.
    */
   private trait InflightWhenSkipped[Envelope] extends HandlerWithSkip {
     // envelopes, or groups of envelopes, are processed one at a time, but not by the same thread
@@ -599,15 +604,12 @@ private[projection] object R2dbcProjectionImpl {
     protected def clearFailed(): Unit =
       failed = Nil
 
-    protected def setFailed(envelopes: immutable.Seq[Envelope]): Unit =
-      failed = envelopes
-
     protected def trackFailed(envelopes: immutable.Seq[Envelope])(process: => Future[Done])(
         implicit ec: ExecutionContext): Future[Done] =
       // also covers that the user handler throws instead of returning a failed Future
       Future.delegate(process).recoverWith {
         case exc =>
-          setFailed(envelopes)
+          failed = envelopes
           Future.failed(exc)
       }
 
