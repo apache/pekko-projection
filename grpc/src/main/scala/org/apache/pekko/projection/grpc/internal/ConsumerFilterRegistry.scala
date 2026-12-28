@@ -79,7 +79,7 @@ import pekko.util.Timeout
       stores.get(streamId) match {
         case Some(store) => store
         case None        =>
-          context.spawn(storeFactory(streamId, context.self), URLEncoder.encode(streamId, StandardCharsets.UTF_8.name))
+          context.spawn(storeFactory(streamId, context.self), URLEncoder.encode(streamId, StandardCharsets.UTF_8))
       }
     }
 

@@ -13,6 +13,16 @@
 
 package org.apache.pekko.projection.grpc.replication
 
+import java.time.Duration
+import java.util.function.BiFunction
+
+import scala.concurrent.Await
+import scala.concurrent.ExecutionContext
+import scala.concurrent.Future
+import scala.concurrent.duration.DurationInt
+import scala.jdk.CollectionConverters._
+import scala.jdk.FutureConverters._
+
 import org.apache.pekko
 import pekko.Done
 import pekko.actor.testkit.typed.scaladsl.ActorTestKit
@@ -47,24 +57,18 @@ import pekko.projection.grpc.replication.javadsl.ReplicationSettings
 import pekko.projection.r2dbc.R2dbcProjectionSettings
 import pekko.projection.r2dbc.javadsl.R2dbcReplication
 import pekko.testkit.SocketUtil
-import com.typesafe.config.Config
-import com.typesafe.config.ConfigFactory
+
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.wordspec.AnyWordSpecLike
+
 import org.slf4j.LoggerFactory
 
-import java.time.Duration
-import java.util.function.BiFunction
-import scala.jdk.FutureConverters._
-import scala.concurrent.Await
-import scala.concurrent.ExecutionContext
-import scala.concurrent.Future
-import scala.concurrent.duration.DurationInt
-import scala.jdk.CollectionConverters._
+import com.typesafe.config.Config
+import com.typesafe.config.ConfigFactory
 
 object ReplicationJavaDSLIntegrationSpec {
 
-  private def config(dc: ReplicaId): Config =
+  private[replication] def config(dc: ReplicaId): Config =
     ConfigFactory.parseString(s"""
        pekko.actor.provider = cluster
        pekko.actor {

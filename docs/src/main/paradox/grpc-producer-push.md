@@ -157,9 +157,11 @@ continues from the stored offset, which means that events may be sent again. The
 already stored.
 
 Starting from snapshots is not supported by producer push. The `handler` method fails for an `EventProducerSource`
-that is defined with `withStartingFromSnapshots`. It also fails for the `EventProducerSource` of
-@ref:[Replicated Event Sourcing over gRPC](grpc-replicated-event-sourcing-transport.md), which can't be replicated
-with producer push.
+that is defined with `withStartingFromSnapshots`.
+
+Replicated Event Sourcing uses producer push for
+@ref:[edge replication](grpc-replicated-event-sourcing-transport.md#edge-replication), which is started with
+`Replication.grpcEdgeReplication`. Don't push the `EventProducerSource` of a replicated entity yourself.
 
 The R2DBC projection logs a warning when filtered events are passed to a flow handler. Producer push handles filtered
 events so the warnings can be disabled with `pekko.projection.r2dbc.warn-about-filtered-events-in-flow = false`.

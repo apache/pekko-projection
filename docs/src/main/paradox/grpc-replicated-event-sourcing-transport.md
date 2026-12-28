@@ -171,6 +171,60 @@ Java
 
 The Pekko HTTP server must be running with HTTP/2. This is the default since Pekko HTTP 2.0.0.
 
+### Edge replication
+
+In some deployments the replicas can't all connect to each other, for example because of firewalls or NAT in front of
+the replicas at the edge. The replicas in the cloud may also not know all edge replicas up front.
+
+For this, the replication streams for both consuming and producing events can be initiated by one side, the edge
+replica. The edge replica consumes events from the cloud replica in the same way as described above, and it pushes its
+own events to the cloud replica. In this way a star topology can be defined, and it can be combined with replicas that
+are fully connected. Events are replicated between two edge replicas via the cloud replica, see
+@ref:[Indirect replication](#indirect-replication).
+
+The edge replica defines how to connect to the cloud replicas in its `replicas`, and it would typically only define one
+or a few cloud replicas. The cloud replicas don't include the edge replicas in their `replicas`. No gRPC server is
+needed on the edge side, because there are no incoming connections.
+
+On the edge side, start the replication with `Replication.grpcEdgeReplication` instead of `grpcReplication`:
+
+Scala
+:  @@snip [ProducerApiSample.scala](/grpc-test/src/test/scala/org/apache/pekko/projection/grpc/replication/scaladsl/ProducerApiSample.scala) { #init-edge }
+
+Java
+:  @@snip [ReplicationCompileTest.java](/grpc-test/src/test/java/org/apache/pekko/projection/grpc/replication/javdsl/ReplicationCompileTest.java) { #init-edge }
+
+On the cloud side, start with `Replication.grpcReplication` as described above, and accept edge replication with
+`withEdgeReplication(true)` in the @apidoc[ReplicationSettings], or with the configuration
+`pekko.projection.grpc.replication.accept-edge-replication = on`. The handler from `createSingleServiceHandler` then
+also accepts the events that are pushed from the edge:
+
+Scala
+:  @@snip [ProducerApiSample.scala](/grpc-test/src/test/scala/org/apache/pekko/projection/grpc/replication/scaladsl/ProducerApiSample.scala) { #init-allow-edge }
+
+Java
+:  @@snip [ReplicationCompileTest.java](/grpc-test/src/test/java/org/apache/pekko/projection/grpc/replication/javdsl/ReplicationCompileTest.java) { #init-allow-edge }
+
+When there are several replicated entity types, or other usage of Apache Pekko gRPC Projections, the
+`eventProducerPushDestination` of each @apidoc[pekko.projection.grpc.replication.*.Replication] must be passed at once
+to `EventProducerPushDestination.grpcServiceHandler`, together with other destinations of
+@ref:[event producer push](grpc-producer-push.md), and be combined with the handler of the event producer sources:
+
+Scala
+:  @@snip [ProducerApiSample.scala](/grpc-test/src/test/scala/org/apache/pekko/projection/grpc/replication/scaladsl/ProducerApiSample.scala) { #multi-service-edge }
+
+Java
+:  @@snip [ReplicationCompileTest.java](/grpc-test/src/test/java/org/apache/pekko/projection/grpc/replication/javdsl/ReplicationCompileTest.java) { #multi-service-edge }
+
+The cloud replica delivers each pushed event to the replicated entity over Cluster Sharding, and acknowledges it to the
+edge replica when the entity has stored it. A delivery that fails or times out is retried, which is configured with:
+
+@@snip [reference.conf](/grpc/src/main/resources/reference.conf) { #edge-replication }
+
+The producer filter of the @apidoc[ReplicationSettings] is also applied to the events that the edge replica pushes.
+
+Both the edge replicas and the cloud replicas must run a version that supports edge replication.
+
 ### Serialization of events
 
 The events are serialized for being passed over the wire using the same Pekko serializer as configured for serializing

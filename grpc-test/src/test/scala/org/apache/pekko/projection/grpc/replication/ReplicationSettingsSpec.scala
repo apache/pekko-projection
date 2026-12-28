@@ -128,6 +128,11 @@ class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
         settings.otherReplicas.map(_.replicaId.id) should ===(Set("dcb", "dcc"))
         settings.otherReplicas.forall(_.numberOfConsumers === 4) should ===(true)
         settings.parallelUpdates should ===(8)
+        // edge replication defaults
+        settings.acceptEdgeReplication should ===(false)
+        settings.edgeReplicationDeliveryRetries should ===(3)
+        settings.edgeReplicationDeliveryMinBackoff should ===(250.millis)
+        settings.edgeReplicationDeliveryMaxBackoff should ===(5.seconds)
 
         val replicaB = settings.otherReplicas.find(_.replicaId.id == "dcb").get
         replicaB.grpcClientSettings.defaultPort should ===(8444)
@@ -161,6 +166,11 @@ class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
         converted.eventProducerInterceptor === (settings.eventProducerInterceptor)
         converted.projectionProvider === (settings.projectionProvider)
         converted.parallelUpdates === (settings.parallelUpdates)
+        javaSettings.acceptEdgeReplication should ===(false)
+        converted.acceptEdgeReplication should ===(false)
+        converted.edgeReplicationDeliveryRetries should ===(3)
+        converted.edgeReplicationDeliveryMinBackoff should ===(250.millis)
+        converted.edgeReplicationDeliveryMaxBackoff should ===(5.seconds)
 
       } finally {
         ActorTestKit.shutdown(system)
@@ -220,7 +230,7 @@ class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
           EventEnvelope(NoOffset, s"$entityType|entity", 1L, event, 0L, entityType, 0)
         val included = envelope("include")
         val excluded = envelope("exclude")
-        val producerSource = replication.eventProducerService
+        val producerSource = replication.eventProducerSource
         producerSource.producerFilter.test(included) shouldBe true
         producerSource.producerFilter.test(excluded) shouldBe false
         // The Java service factory converts sources back to Scala before building the stream.
@@ -344,13 +354,13 @@ class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
         val byPredicate = Replication.grpcReplication[MyCommand, String, Unit](
           scalaSettings(predicateType, Set.empty).withProducerFilter[String](_.event == "include"))(
           scalaBehaviorFactory)
-        byPredicate.eventProducerService.producerFilter(envelope(predicateType, "include")) shouldBe true
-        byPredicate.eventProducerService.producerFilter(envelope(predicateType, "exclude")) shouldBe false
+        byPredicate.eventProducerSource.producerFilter(envelope(predicateType, "include")) shouldBe true
+        byPredicate.eventProducerSource.producerFilter(envelope(predicateType, "exclude")) shouldBe false
 
         val topicType = "settings-topic"
         val byTopic = Replication.grpcReplication[MyCommand, String, Unit](
           scalaSettings(topicType, Set.empty).withProducerFilterTopicExpression("site/+/cart"))(scalaBehaviorFactory)
-        val topicFilter = byTopic.eventProducerService.producerFilter
+        val topicFilter = byTopic.eventProducerSource.producerFilter
         topicFilter(envelope(topicType, "a", Set("area:site/east/cart"))) shouldBe true
         topicFilter(envelope(topicType, "b", Set("area:site/east/order"))) shouldBe false
         // the topic tag prefix of the event producer settings is used
@@ -362,8 +372,8 @@ class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
         val byParameter = Replication.grpcReplication[MyCommand, String, Unit](
           scalaSettings(parameterType, Set.empty).withProducerFilterTopicExpression("site/#"),
           (env: EventEnvelope[String]) => env.event == "include")(scalaBehaviorFactory)
-        byParameter.eventProducerService.producerFilter(envelope(parameterType, "include")) shouldBe true
-        byParameter.eventProducerService
+        byParameter.eventProducerSource.producerFilter(envelope(parameterType, "include")) shouldBe true
+        byParameter.eventProducerSource
           .producerFilter(envelope(parameterType, "exclude", Set("area:site/east"))) shouldBe false
 
         intercept[IllegalArgumentException] {
@@ -389,7 +399,7 @@ class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
           javaSettings(predicateType, Collections.emptySet[JReplica]()).withProducerFilter[String](predicate),
           javaBehaviorFactory,
           system)
-        val predicateSource = byPredicate.eventProducerService.asScala
+        val predicateSource = byPredicate.eventProducerSource.asScala
         predicateSource.producerFilter(envelope(predicateType, "include")) shouldBe true
         predicateSource.producerFilter(envelope(predicateType, "exclude")) shouldBe false
 
@@ -398,7 +408,7 @@ class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
           javaSettings(topicType, Collections.emptySet[JReplica]()).withProducerFilterTopicExpression("site/#"),
           javaBehaviorFactory,
           system)
-        val topicSource = byTopic.eventProducerService.asScala
+        val topicSource = byTopic.eventProducerSource.asScala
         topicSource.producerFilter(envelope(topicType, "a", Set("area:site/east/cart"))) shouldBe true
         topicSource.producerFilter(envelope(topicType, "b", Set("area:other"))) shouldBe false
         topicSource.producerFilter(envelope(topicType, "c", Set("t:site/east/cart"))) shouldBe false
@@ -435,6 +445,92 @@ class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
           system)
         ConsumerFilter(system).ref ! ConsumerFilter.GetFilter(javaType, currentFilter.ref)
         currentFilter.receiveMessage().criteria shouldBe Seq(ConsumerFilter.IncludeTopics(Set("site/west/#")))
+      } finally {
+        kit.shutdownTestKit()
+      }
+    }
+
+    "read the edge replication settings from config" in {
+      val kit = ActorTestKit(
+        "replication-settings-edge-config",
+        ConfigFactory.parseString("""
+          pekko.projection.grpc.replication {
+            accept-edge-replication = on
+            edge-replication-delivery-retries = 7
+            edge-replication-delivery-min-backoff = 100 ms
+            edge-replication-delivery-max-backoff = 2 s
+          }
+          edge-config-entity {
+            self-replica-id = cloud
+            parallel-updates = 1
+            entity-event-replication-timeout = 1s
+            replicas: [ { replica-id = "cloud", number-of-consumers = 1, grpc.client { host = "127.0.0.1", port = 1 } } ]
+          }
+        """))
+      try {
+        implicit val system: ActorSystem[?] = kit.system
+        val settings = ReplicationSettings[MyCommand]("edge-config-entity", null: ReplicationProjectionProvider)
+        settings.acceptEdgeReplication shouldBe true
+        settings.edgeReplicationDeliveryRetries shouldBe 7
+        settings.edgeReplicationDeliveryMinBackoff shouldBe 100.millis
+        settings.edgeReplicationDeliveryMaxBackoff shouldBe 2.seconds
+        settings.withEdgeReplication(false).acceptEdgeReplication shouldBe false
+
+        val fromJava = JReplicationSettings
+          .create(classOf[MyCommand], "edge-config-entity", null: JReplicationProjectionProvider, system)
+        fromJava.acceptEdgeReplication shouldBe true
+        fromJava.edgeReplicationDeliveryRetries shouldBe 7
+        fromJava.edgeReplicationDeliveryMinBackoff shouldBe Duration.ofMillis(100)
+        fromJava.edgeReplicationDeliveryMaxBackoff shouldBe Duration.ofSeconds(2)
+        val converted = fromJava
+          .withEdgeReplicationDeliveryRetries(9)
+          .withEdgeReplicationDeliveryMinBackoff(Duration.ofMillis(300))
+          .withEdgeReplicationDeliveryMaxBackoff(Duration.ofSeconds(4))
+          .toScala
+        converted.acceptEdgeReplication shouldBe true
+        converted.edgeReplicationDeliveryRetries shouldBe 9
+        converted.edgeReplicationDeliveryMinBackoff shouldBe 300.millis
+        converted.edgeReplicationDeliveryMaxBackoff shouldBe 4.seconds
+      } finally {
+        kit.shutdownTestKit()
+      }
+    }
+
+    "add a push destination to the replication when edge replication is accepted" in {
+      val kit = ActorTestKit("replication-settings-accept-edge", clusterConfig)
+      try {
+        implicit val system: ActorSystem[?] = kit.system
+
+        val scalaType = "accept-edge"
+        scalaSettings(scalaType, Set.empty).acceptEdgeReplication shouldBe false
+        Replication
+          .grpcReplication[MyCommand, String, Unit](scalaSettings("no-edge", Set.empty))(scalaBehaviorFactory)
+          .eventProducerPushDestination shouldBe empty
+        val accepting = Replication.grpcReplication[MyCommand, String, Unit](
+          scalaSettings(scalaType, Set.empty)
+            .withEdgeReplication(true)
+            .withEdgeReplicationDeliveryRetries(5)
+            .withEdgeReplicationDeliveryMinBackoff(100.millis)
+            .withEdgeReplicationDeliveryMaxBackoff(1.second))(scalaBehaviorFactory)
+        val destination = accepting.eventProducerPushDestination.get
+        destination.acceptedStreamId shouldBe scalaType
+        val destinationSettings = destination.replicationSettings.get
+        destinationSettings.selfReplicaId shouldBe ReplicaId("local")
+        destinationSettings.edgeReplicationDeliveryRetries shouldBe 5
+        destinationSettings.edgeReplicationDeliveryMinBackoff shouldBe 100.millis
+        destinationSettings.edgeReplicationDeliveryMaxBackoff shouldBe 1.second
+
+        val javaType = "java-accept-edge"
+        JReplication
+          .grpcReplication(javaSettings("java-no-edge", Collections.emptySet[JReplica]()), javaBehaviorFactory, system)
+          .eventProducerPushDestination shouldBe Optional.empty()
+        val javaAccepting = JReplication.grpcReplication(
+          javaSettings(javaType, Collections.emptySet[JReplica]()).withEdgeReplication(true),
+          javaBehaviorFactory,
+          system)
+        val javaDestination = javaAccepting.eventProducerPushDestination.get
+        javaDestination.acceptedStreamId shouldBe javaType
+        javaDestination.asScala.replicationSettings.map(_.streamId) shouldBe Some(javaType)
       } finally {
         kit.shutdownTestKit()
       }

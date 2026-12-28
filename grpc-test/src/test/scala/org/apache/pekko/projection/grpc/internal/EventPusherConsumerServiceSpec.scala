@@ -26,11 +26,15 @@ import scala.concurrent.duration._
 import scala.util.Success
 import scala.util.Try
 
+import com.google.protobuf.timestamp.Timestamp
+import io.grpc.Status
+
 import org.apache.pekko
 import pekko.Done
 import pekko.actor.ActorRef
 import pekko.actor.testkit.typed.scaladsl.LogCapturing
 import pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
+import pekko.grpc.GrpcClientSettings
 import pekko.grpc.GrpcServiceException
 import pekko.grpc.scaladsl.MetadataBuilder
 import pekko.persistence.AtomicWrite
@@ -39,6 +43,7 @@ import pekko.persistence.PersistentRepr
 import pekko.persistence.SerializedEvent
 import pekko.persistence.journal.AsyncWriteJournal
 import pekko.persistence.journal.Tagged
+import pekko.persistence.typed.ReplicaId
 import pekko.projection.grpc.consumer.ConsumerFilter
 import pekko.projection.grpc.consumer.scaladsl.EventProducerPushDestination
 import pekko.projection.grpc.consumer.scaladsl.EventProducerPushDestination.Transformation
@@ -51,16 +56,20 @@ import pekko.projection.grpc.internal.proto.Event
 import pekko.projection.grpc.internal.proto.FilteredEvent
 import pekko.projection.grpc.internal.proto.KeepAlive
 import pekko.projection.grpc.internal.proto.Offset
+import pekko.projection.grpc.producer.EventProducerSettings
+import pekko.projection.grpc.replication.scaladsl.Replica
+import pekko.projection.grpc.replication.scaladsl.ReplicationProjectionProvider
+import pekko.projection.grpc.replication.scaladsl.ReplicationSettings
 import pekko.serialization.SerializationExtension
 import pekko.stream.scaladsl.Keep
 import pekko.stream.testkit.TestPublisher
 import pekko.stream.testkit.TestSubscriber
 import pekko.stream.testkit.scaladsl.TestSink
 import pekko.stream.testkit.scaladsl.TestSource
-import com.google.protobuf.timestamp.Timestamp
-import com.typesafe.config.ConfigFactory
-import io.grpc.Status
+
 import org.scalatest.wordspec.AnyWordSpecLike
+
+import com.typesafe.config.ConfigFactory
 
 object EventPusherConsumerServiceSpec {
   final case class WriteAttempt(repr: PersistentRepr, stored: Promise[Unit])
@@ -302,6 +311,32 @@ class EventPusherConsumerServiceSpec
       responses.expectNoMessage(100.millis)
       events.sendComplete()
       responses.expectComplete()
+    }
+
+    "send the replica info to the producer when the destination is a replicated entity" in {
+      val replicationSettings = ReplicationSettings[String](
+        streamId,
+        ReplicaId("cloud1"),
+        EventProducerSettings(system),
+        Set(Replica(ReplicaId("cloud2"), 1, GrpcClientSettings.connectToServiceAt("127.0.0.1", 1).withTls(false))),
+        1.second,
+        1,
+        // never used, the projection is not started in this test
+        null: ReplicationProjectionProvider)
+      val (events, responses) = connect(destination.withEdgeReplication(replicationSettings))
+      events.sendNext(init())
+      val replicaInfo = responses.expectNext().getStart.getReplicaInfo
+      replicaInfo.replicaId shouldBe "cloud1"
+      replicaInfo.otherReplicaIds shouldBe Seq("cloud2")
+      events.sendComplete()
+      responses.expectComplete()
+
+      // not for other destinations
+      val (plainEvents, plainResponses) = connect()
+      plainEvents.sendNext(init())
+      plainResponses.expectNext().getStart.replicaInfo shouldBe empty
+      plainEvents.sendComplete()
+      plainResponses.expectComplete()
     }
 
     "reject unknown stream id" in {
