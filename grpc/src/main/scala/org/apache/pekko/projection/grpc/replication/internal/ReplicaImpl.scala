@@ -16,7 +16,7 @@ package org.apache.pekko.projection.grpc.replication.internal
 import org.apache.pekko
 import pekko.annotation.InternalApi
 import pekko.grpc.GrpcClientSettings
-import pekko.grpc.scaladsl.Metadata
+import pekko.grpc.internal.JavaMetadataImpl
 import pekko.persistence.typed.ReplicaId
 import pekko.projection.grpc.replication.javadsl.{ Replica => JReplica }
 import pekko.projection.grpc.replication.scaladsl.{ Replica => SReplica }
@@ -37,7 +37,8 @@ private[pekko] final case class ReplicaImpl(
     extends JReplica
     with SReplica {
 
-  def getAdditionalQueryRequestMetadata: Optional[Metadata] = additionalQueryRequestMetadata.toJava
+  def getAdditionalQueryRequestMetadata: Optional[org.apache.pekko.grpc.javadsl.Metadata] =
+    additionalQueryRequestMetadata.map[org.apache.pekko.grpc.javadsl.Metadata](new JavaMetadataImpl(_)).toJava
 
   def getConsumersOnClusterRole: Optional[String] = consumersOnClusterRole.toJava
 

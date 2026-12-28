@@ -68,12 +68,12 @@ object ReplicationSettings {
       entityTypeName: String,
       selfReplicaId: ReplicaId,
       eventProducerSettings: EventProducerSettings,
-      replicas: JSet[Replica],
+      replicas: JSet[? <: Replica],
       entityEventReplicationTimeout: Duration,
       parallelUpdates: Int,
       replicationProjectionProvider: ReplicationProjectionProvider): ReplicationSettings[Command] = {
     val entityTypeKey = EntityTypeKey.create(commandClass, entityTypeName)
-    val otherReplicas = replicas.asScala.filter(_.replicaId != selfReplicaId).asJava
+    val otherReplicas = replicas.asScala.toSet[Replica].filter(_.replicaId != selfReplicaId).asJava
     new ReplicationSettings[Command](
       selfReplicaId,
       entityTypeKey,
@@ -172,8 +172,8 @@ final class ReplicationSettings[Command] private (
   def withStreamId(streamId: String): ReplicationSettings[Command] =
     copy(streamId = streamId)
 
-  def withOtherReplicas(otherReplicas: JSet[Replica]): ReplicationSettings[Command] =
-    copy(otherReplicas = otherReplicas)
+  def withOtherReplicas(otherReplicas: JSet[? <: Replica]): ReplicationSettings[Command] =
+    copy(otherReplicas = java.util.Collections.unmodifiableSet[Replica](otherReplicas))
 
   /**
    * Set the timeout for events being completely processed after arriving to a node in the replication stream

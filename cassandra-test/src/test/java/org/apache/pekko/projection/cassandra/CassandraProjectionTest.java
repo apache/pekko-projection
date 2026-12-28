@@ -21,6 +21,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import org.apache.pekko.Done;
 import org.apache.pekko.NotUsed;
 import org.apache.pekko.actor.testkit.typed.javadsl.ActorTestKit;
@@ -305,11 +306,11 @@ public class CassandraProjectionTest {
     StringBuffer str = new StringBuffer();
 
     TestProbe<String> handlerProbe = testKit.createTestProbe("calls-to-handler");
+    // a supplier that is declared with a subtype of the handler is accepted
+    Supplier<GroupedConcatHandler> handlerSupplier =
+        () -> new GroupedConcatHandler(str, handlerProbe);
     Projection<Envelope> projection =
-        CassandraProjection.groupedWithin(
-                projectionId,
-                sourceProvider(entityId),
-                () -> new GroupedConcatHandler(str, handlerProbe))
+        CassandraProjection.groupedWithin(projectionId, sourceProvider(entityId), handlerSupplier)
             .withGroup(3, Duration.ofMinutes(1));
 
     projectionTestKit.run(

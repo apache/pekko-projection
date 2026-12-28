@@ -61,7 +61,7 @@ object CassandraProjection {
   def atLeastOnce[Offset, Envelope](
       projectionId: ProjectionId,
       sourceProvider: SourceProvider[Offset, Envelope],
-      handler: Supplier[Handler[Envelope]]): AtLeastOnceProjection[Offset, Envelope] =
+      handler: Supplier[? <: Handler[Envelope]]): AtLeastOnceProjection[Offset, Envelope] =
     new CassandraProjectionImpl(
       projectionId,
       new SourceProviderAdapter(sourceProvider),
@@ -85,7 +85,7 @@ object CassandraProjection {
   def groupedWithin[Offset, Envelope](
       projectionId: ProjectionId,
       sourceProvider: SourceProvider[Offset, Envelope],
-      handler: Supplier[Handler[java.util.List[Envelope]]]): GroupedProjection[Offset, Envelope] =
+      handler: Supplier[? <: Handler[java.util.List[Envelope]]]): GroupedProjection[Offset, Envelope] =
     new CassandraProjectionImpl[Offset, Envelope](
       projectionId,
       new SourceProviderAdapter(sourceProvider),
@@ -139,7 +139,7 @@ object CassandraProjection {
   def atMostOnce[Offset, Envelope](
       projectionId: ProjectionId,
       sourceProvider: SourceProvider[Offset, Envelope],
-      handler: Supplier[Handler[Envelope]]): AtMostOnceProjection[Offset, Envelope] =
+      handler: Supplier[? <: Handler[Envelope]]): AtMostOnceProjection[Offset, Envelope] =
     new CassandraProjectionImpl(
       projectionId,
       new SourceProviderAdapter(sourceProvider),

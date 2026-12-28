@@ -66,7 +66,8 @@ object EventProducer {
   def grpcServiceHandler(
       system: ActorSystem[?],
       sources: java.util.Set[EventProducerSource],
-      interceptor: Optional[EventProducerInterceptor]): JapiFunction[HttpRequest, CompletionStage[HttpResponse]] = {
+      interceptor: Optional[? <: EventProducerInterceptor])
+      : JapiFunction[HttpRequest, CompletionStage[HttpResponse]] = {
     val scalaProducerSources = sources.asScala.map(_.asScala).toSet
     val queries = org.apache.pekko.projection.grpc.producer.scaladsl.EventProducer
       .streamQueriesForSources(scalaProducerSources, system)
@@ -75,7 +76,8 @@ object EventProducer {
       system,
       queries,
       scalaProducerSources,
-      interceptor.toScala.map(new EventProducerInterceptorAdapter(_)))
+      interceptor.toScala.map((javaInterceptor: EventProducerInterceptor) =>
+        new EventProducerInterceptorAdapter(javaInterceptor)))
 
     implicit val sys: ActorSystem[?] = system
     val handler = EventProducerServicePowerApiHandler(eventProducerService)

@@ -29,7 +29,8 @@ object R2dbcHandler {
    * INTERNAL API
    */
   @InternalApi
-  private class HandlerFunction[Envelope](handler: BiFunction[R2dbcSession, Envelope, CompletionStage[Done]])
+  private class HandlerFunction[Envelope](
+      handler: BiFunction[? >: R2dbcSession, ? >: Envelope, ? <: CompletionStage[Done]])
       extends R2dbcHandler[Envelope] {
     override def process(session: R2dbcSession, envelope: Envelope): CompletionStage[Done] =
       handler.apply(session, envelope)
@@ -39,7 +40,7 @@ object R2dbcHandler {
    * Handler that can be defined from a simple function
    */
   def fromFunction[Envelope](
-      handler: BiFunction[R2dbcSession, Envelope, CompletionStage[Done]]): R2dbcHandler[Envelope] =
+      handler: BiFunction[? >: R2dbcSession, ? >: Envelope, ? <: CompletionStage[Done]]): R2dbcHandler[Envelope] =
     new HandlerFunction(handler)
 
 }

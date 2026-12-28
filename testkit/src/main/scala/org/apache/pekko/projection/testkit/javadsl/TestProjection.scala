@@ -54,7 +54,7 @@ object TestProjection {
   def create[Offset, Envelope](
       projectionId: ProjectionId,
       sourceProvider: pekko.projection.javadsl.SourceProvider[Offset, Envelope],
-      handler: Supplier[pekko.projection.javadsl.Handler[Envelope]]): TestProjection[Offset, Envelope] =
+      handler: Supplier[? <: pekko.projection.javadsl.Handler[Envelope]]): TestProjection[Offset, Envelope] =
     new TestProjectionImpl(
       projectionId = projectionId,
       sourceProvider = new SourceProviderAdapter(sourceProvider),
@@ -79,7 +79,7 @@ trait TestProjection[Offset, Envelope] extends Projection[Envelope] {
    * The offset store factory. The offset store has the same lifetime as the Projection. It is instantiated when the
    * projection is first run and is created with `newState`.
    */
-  def withOffsetStoreFactory(factory: Supplier[TestOffsetStore[Offset]]): TestProjection[Offset, Envelope]
+  def withOffsetStoreFactory(factory: Supplier[? <: TestOffsetStore[Offset]]): TestProjection[Offset, Envelope]
 
   /**
    * INTERNAL API: Choose a different [[OffsetStrategy]] for saving offsets. This is intended for Projection development only.

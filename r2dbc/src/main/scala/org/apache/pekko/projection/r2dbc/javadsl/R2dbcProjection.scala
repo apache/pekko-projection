@@ -54,7 +54,7 @@ object R2dbcProjection {
       projectionId: ProjectionId,
       settings: Optional[R2dbcProjectionSettings],
       sourceProvider: SourceProvider[Offset, Envelope],
-      handler: Supplier[R2dbcHandler[Envelope]],
+      handler: Supplier[? <: R2dbcHandler[Envelope]],
       system: ActorSystem[?]): ExactlyOnceProjection[Offset, Envelope] = {
     scaladsl.R2dbcProjection
       .exactlyOnce[Offset, Envelope](
@@ -83,7 +83,7 @@ object R2dbcProjection {
       projectionId: ProjectionId,
       settings: Optional[R2dbcProjectionSettings],
       sourceProvider: SourceProvider[Offset, Envelope],
-      handler: Supplier[R2dbcHandler[Envelope]],
+      handler: Supplier[? <: R2dbcHandler[Envelope]],
       system: ActorSystem[?]): AtLeastOnceProjection[Offset, Envelope] = {
     scaladsl.R2dbcProjection
       .atLeastOnce[Offset, Envelope](
@@ -112,7 +112,7 @@ object R2dbcProjection {
       projectionId: ProjectionId,
       settings: Optional[R2dbcProjectionSettings],
       sourceProvider: SourceProvider[Offset, Envelope],
-      handler: Supplier[Handler[Envelope]],
+      handler: Supplier[? <: Handler[Envelope]],
       system: ActorSystem[?]): AtLeastOnceProjection[Offset, Envelope] = {
 
     scaladsl.R2dbcProjection
@@ -137,7 +137,7 @@ object R2dbcProjection {
       projectionId: ProjectionId,
       settings: Optional[R2dbcProjectionSettings],
       sourceProvider: SourceProvider[Offset, Envelope],
-      handler: Supplier[R2dbcHandler[java.util.List[Envelope]]],
+      handler: Supplier[? <: R2dbcHandler[java.util.List[Envelope]]],
       system: ActorSystem[?]): GroupedProjection[Offset, Envelope] = {
     scaladsl.R2dbcProjection
       .groupedWithin[Offset, Envelope](
@@ -170,7 +170,7 @@ object R2dbcProjection {
       projectionId: ProjectionId,
       settings: Optional[R2dbcProjectionSettings],
       sourceProvider: SourceProvider[Offset, Envelope],
-      handler: Supplier[Handler[java.util.List[Envelope]]],
+      handler: Supplier[? <: Handler[java.util.List[Envelope]]],
       system: ActorSystem[?]): GroupedProjection[Offset, Envelope] = {
     scaladsl.R2dbcProjection
       .groupedWithinAsync[Offset, Envelope](

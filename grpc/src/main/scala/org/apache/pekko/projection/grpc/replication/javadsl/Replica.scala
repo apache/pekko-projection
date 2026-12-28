@@ -54,7 +54,7 @@ trait Replica {
 
   def grpcClientSettings: GrpcClientSettings
 
-  def getAdditionalQueryRequestMetadata: Optional[org.apache.pekko.grpc.scaladsl.Metadata]
+  def getAdditionalQueryRequestMetadata: Optional[org.apache.pekko.grpc.javadsl.Metadata]
 
   def getConsumersOnClusterRole: Optional[String]
 

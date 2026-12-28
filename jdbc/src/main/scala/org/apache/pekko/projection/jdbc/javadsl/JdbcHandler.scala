@@ -30,12 +30,13 @@ object JdbcHandler {
    * INTERNAL API
    */
   @InternalApi
-  private class HandlerFunction[Envelope, S <: JdbcSession](handler: BiConsumer[S, Envelope])
+  private class HandlerFunction[Envelope, S <: JdbcSession](handler: BiConsumer[? >: S, ? >: Envelope])
       extends JdbcHandler[Envelope, S] {
     override def process(session: S, envelope: Envelope): Unit = handler.accept(session, envelope)
   }
 
-  def fromFunction[Envelope, S <: JdbcSession](handler: BiConsumer[S, Envelope]): JdbcHandler[Envelope, S] =
+  def fromFunction[Envelope, S <: JdbcSession](
+      handler: BiConsumer[? >: S, ? >: Envelope]): JdbcHandler[Envelope, S] =
     new HandlerFunction(handler)
 }
 

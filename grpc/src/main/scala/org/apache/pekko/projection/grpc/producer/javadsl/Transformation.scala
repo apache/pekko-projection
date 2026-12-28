@@ -23,6 +23,7 @@ import java.util.concurrent.CompletionStage
 import java.util.function.{ Function => JFunction }
 
 import scala.concurrent.ExecutionContext
+import scala.concurrent.Future
 import scala.jdk.FutureConverters._
 import scala.jdk.OptionConverters._
 import scala.reflect.ClassTag
@@ -61,23 +62,23 @@ final class Transformation private[pekko] (private[pekko] val delegate: scaladsl
 
   def registerAsyncMapper[A, B](
       inputEventClass: Class[A],
-      f: JFunction[A, CompletionStage[Optional[B]]]): Transformation = {
+      f: JFunction[? >: A, ? <: CompletionStage[? <: Optional[? <: B]]]): Transformation = {
     implicit val ct: ClassTag[A] = ClassTag(inputEventClass)
-    new Transformation(
-      delegate.registerAsyncMapper[A, B](event => f.apply(event).asScala.map(_.toScala)(ExecutionContext.parasitic)))
+    new Transformation(delegate.registerAsyncMapper[A, B](event => toFutureOption[B](f.apply(event))))
   }
 
-  def registerMapper[A, B](inputEventClass: Class[A], f: JFunction[A, Optional[B]]): Transformation = {
+  def registerMapper[A, B](
+      inputEventClass: Class[A],
+      f: JFunction[? >: A, ? <: Optional[? <: B]]): Transformation = {
     implicit val ct: ClassTag[A] = ClassTag(inputEventClass)
-    new Transformation(delegate.registerMapper[A, B](event => f.apply(event).toScala))
+    new Transformation(delegate.registerMapper[A, B](event => toOption[B](f.apply(event))))
   }
 
   def registerAsyncEnvelopeMapper[A, B](
       inputEventClass: Class[A],
-      f: JFunction[EventEnvelope[A], CompletionStage[Optional[B]]]): Transformation = {
+      f: JFunction[? >: EventEnvelope[A], ? <: CompletionStage[? <: Optional[? <: B]]]): Transformation = {
     implicit val ct: ClassTag[A] = ClassTag(inputEventClass)
-    new Transformation(delegate.registerAsyncEnvelopeMapper[A, B](envelope =>
-      f.apply(envelope).asScala.map(_.toScala)(ExecutionContext.parasitic)))
+    new Transformation(delegate.registerAsyncEnvelopeMapper[A, B](envelope => toFutureOption[B](f.apply(envelope))))
   }
 
   /**
@@ -91,26 +92,27 @@ final class Transformation private[pekko] (private[pekko] val delegate: scaladsl
       mapEnvelope: JFunction[? >: EventEnvelope[A], ? <: Optional[? <: B]]): Transformation = {
     implicit val inputClassTag: ClassTag[A] = ClassTag(inputEventClass)
     new Transformation(delegate.registerEnvelopeMapper[A, B] { envelope =>
-      val mapped: Optional[? <: B] = mapEnvelope.apply(envelope)
-      mapped.toScala
+      toOption[B](mapEnvelope.apply(envelope))
     })
   }
 
-  def registerAsyncOrElseMapper(f: AnyRef => CompletionStage[Optional[AnyRef]]): Transformation = {
+  def registerAsyncOrElseMapper(f: JFunction[AnyRef, ? <: CompletionStage[? <: Optional[?]]]): Transformation = {
     new Transformation(
-      delegate.registerAsyncOrElseMapper(event =>
-        f.apply(event.asInstanceOf[AnyRef])
-          .asScala
-          .map(_.toScala)(ExecutionContext.parasitic)))
+      delegate.registerAsyncOrElseMapper(event => toFutureOption[Any](f.apply(event.asInstanceOf[AnyRef]))))
   }
 
-  def registerOrElseMapper(f: AnyRef => Optional[AnyRef]): Transformation = {
-    new Transformation(delegate.registerOrElseMapper(event => f.apply(event.asInstanceOf[AnyRef]).toScala))
+  def registerOrElseMapper(f: JFunction[AnyRef, ? <: Optional[?]]): Transformation = {
+    new Transformation(delegate.registerOrElseMapper(event => toOption[Any](f.apply(event.asInstanceOf[AnyRef]))))
   }
 
   def registerAsyncEnvelopeOrElseMapper(
-      f: JFunction[EventEnvelope[Any], CompletionStage[Optional[Any]]]): Transformation = {
-    new Transformation(delegate.registerAsyncEnvelopeOrElseMapper(envelope =>
-      f.apply(envelope).asScala.map(_.toScala)(ExecutionContext.parasitic)))
+      f: JFunction[? >: EventEnvelope[Any], ? <: CompletionStage[? <: Optional[?]]]): Transformation = {
+    new Transformation(delegate.registerAsyncEnvelopeOrElseMapper(envelope => toFutureOption[Any](f.apply(envelope))))
   }
+
+  private def toOption[B](result: Optional[?]): Option[B] =
+    result.asInstanceOf[Optional[B]].toScala
+
+  private def toFutureOption[B](result: CompletionStage[? <: Optional[?]]): Future[Option[B]] =
+    result.asScala.map(toOption[B])(ExecutionContext.parasitic)
 }

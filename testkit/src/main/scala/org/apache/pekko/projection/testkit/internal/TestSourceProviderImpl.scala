@@ -18,7 +18,6 @@ import java.util.concurrent.CompletionStage
 import java.util.function.Supplier
 
 import scala.concurrent.{ ExecutionContext, Future }
-import scala.jdk.FunctionConverters._
 import scala.jdk.FutureConverters._
 import scala.jdk.OptionConverters._
 
@@ -62,9 +61,12 @@ private[projection] class TestSourceProviderImpl[Offset, Envelope] private[proje
       extractCreationTimeFn: Envelope => Long): TestSourceProviderImpl[Offset, Envelope] =
     copy(extractCreationTimeFn = extractCreationTimeFn)
 
-  def withExtractCreationTimeFunction(
-      extractCreationTimeFn: java.util.function.Function[Envelope, Long]): TestSourceProviderImpl[Offset, Envelope] =
-    withExtractCreationTimeFunction(extractCreationTimeFn.asScala)
+  override def withExtractCreationTimeFunction(
+      extractCreationTimeFn: java.util.function.Function[? >: Envelope, java.lang.Long])
+      : TestSourceProviderImpl[Offset, Envelope] = {
+    val adapted: Envelope => Long = envelope => extractCreationTimeFn.apply(envelope).longValue
+    withExtractCreationTimeFunction(adapted)
+  }
 
   def withAllowCompletion(allowCompletion: Boolean): TestSourceProviderImpl[Offset, Envelope] =
     copy(allowCompletion = allowCompletion)
@@ -72,17 +74,21 @@ private[projection] class TestSourceProviderImpl[Offset, Envelope] private[proje
   def withOffsetVerification(verifyOffsetFn: Offset => OffsetVerification): TestSourceProviderImpl[Offset, Envelope] =
     copy(verifyOffsetFn = verifyOffsetFn)
 
-  override def withOffsetVerification(offsetVerificationFn: java.util.function.Function[Offset, OffsetVerification])
-      : TestSourceProviderImpl[Offset, Envelope] =
-    withOffsetVerification(offsetVerificationFn.asScala)
+  override def withOffsetVerification(
+      offsetVerificationFn: java.util.function.Function[? >: Offset, ? <: OffsetVerification])
+      : TestSourceProviderImpl[Offset, Envelope] = {
+    val adapted: Offset => OffsetVerification = offset => offsetVerificationFn.apply(offset)
+    withOffsetVerification(adapted)
+  }
 
   def withStartSourceFrom(startSourceFromFn: (Offset, Offset) => Boolean): TestSourceProviderImpl[Offset, Envelope] =
     copy(startSourceFromFn = startSourceFromFn)
 
-  def withStartSourceFrom(startSourceFromFn: java.util.function.BiFunction[Offset, Offset, java.lang.Boolean])
+  override def withStartSourceFrom(
+      startSourceFromFn: java.util.function.BiFunction[? >: Offset, ? >: Offset, java.lang.Boolean])
       : TestSourceProviderImpl[Offset, Envelope] = {
     val adapted: (Offset, Offset) => Boolean = (lastOffset, offset) =>
-      Boolean.box(startSourceFromFn.apply(lastOffset, offset))
+      startSourceFromFn.apply(lastOffset, offset).booleanValue
     withStartSourceFrom(adapted)
   }
 

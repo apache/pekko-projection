@@ -19,6 +19,7 @@ import pekko.actor.typed.ActorSystem
 import pekko.actor.typed.Behavior
 import pekko.actor.typed.scaladsl.Behaviors
 import pekko.grpc.GrpcClientSettings
+import pekko.grpc.javadsl.{ MetadataBuilder => JMetadataBuilder }
 import pekko.japi.function.{ Function => JFunction }
 import pekko.persistence.query.NoOffset
 import pekko.persistence.query.typed.EventEnvelope
@@ -41,6 +42,7 @@ import org.scalatest.wordspec.AnyWordSpec
 
 import java.time.Duration
 import java.util.Collections
+import java.util.Optional
 import java.util.function.Predicate
 
 import scala.concurrent.duration.DurationInt
@@ -158,6 +160,28 @@ class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
 
       } finally {
         ActorTestKit.shutdown(system)
+      }
+    }
+  }
+
+  "The Java Replica" should {
+    "expose additional query request metadata as Java metadata" in {
+      val kit = ActorTestKit("java-replica-metadata")
+      try {
+        val replica = JReplica.create(
+          ReplicaId("remote"),
+          2,
+          GrpcClientSettings.connectToServiceAt("127.0.0.1", 1)(kit.system))
+        replica.getAdditionalQueryRequestMetadata shouldBe Optional.empty()
+
+        val withMetadata =
+          replica.withAdditionalQueryRequestMetadata(new JMetadataBuilder().addText("x-token", "secret").build())
+        val metadata: pekko.grpc.javadsl.Metadata = withMetadata.getAdditionalQueryRequestMetadata.get
+        metadata.getText("x-token") shouldBe Optional.of("secret")
+        // the Scala view of the same replica still sees the metadata
+        withMetadata.toScala.additionalQueryRequestMetadata.flatMap(_.getText("x-token")) shouldBe Some("secret")
+      } finally {
+        kit.shutdownTestKit()
       }
     }
   }

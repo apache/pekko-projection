@@ -19,6 +19,7 @@ package org.apache.pekko.projection.r2dbc
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
+import java.util.concurrent.CompletionStage
 
 import scala.concurrent.Await
 import scala.concurrent.ExecutionContext
@@ -145,10 +146,10 @@ class R2dbcSessionSpec
     }
 
     "fail the returned CompletionStage for an unknown connection factory config path" in {
-      val result = javadsl.R2dbcSession.withSession[String](
+      val result = javadsl.R2dbcSession.withSession(
         system,
         "pekko.projection.r2dbc.no-such-connection-factory",
-        (_: javadsl.R2dbcSession) => fail("function must not be run"))
+        (_: javadsl.R2dbcSession) => fail("function must not be run"): CompletionStage[String])
       result.asScala.failed.futureValue shouldBe a[com.typesafe.config.ConfigException]
     }
   }
