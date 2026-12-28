@@ -119,7 +119,13 @@ private[pekko] object ReplicationImpl {
     val pushDestination =
       if (settings.acceptEdgeReplication) {
         log.info("Edge replication enabled for Replicated Entity [{}]", settings.entityTypeKey.name)
-        Some(EventProducerPushDestination(settings.streamId, protobufDescriptors = Nil).withEdgeReplication(settings))
+        val destination =
+          EventProducerPushDestination(settings.streamId, protobufDescriptors = Nil).withEdgeReplication(settings)
+        // the interceptor that guards the requests to consume events must also guard the pushed events, otherwise
+        // an unauthenticated client could still push events
+        Some(settings.eventProducerInterceptor.fold(destination) { interceptor =>
+          destination.withInterceptor((streamId, metadata) => interceptor.intercept(streamId, metadata))
+        })
       } else None
 
     new ReplicationImpl[Command](

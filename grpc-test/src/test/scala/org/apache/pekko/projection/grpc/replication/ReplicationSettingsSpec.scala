@@ -14,6 +14,7 @@
 package org.apache.pekko.projection.grpc.replication
 
 import org.apache.pekko
+import pekko.Done
 import pekko.actor.testkit.typed.TestException
 import pekko.actor.testkit.typed.scaladsl.ActorTestKit
 import pekko.actor.typed.ActorSystem
@@ -22,6 +23,8 @@ import pekko.actor.typed.scaladsl.Behaviors
 import pekko.cluster.typed.Cluster
 import pekko.cluster.typed.Join
 import pekko.grpc.GrpcClientSettings
+import pekko.grpc.GrpcServiceException
+import pekko.grpc.scaladsl.MetadataBuilder
 import pekko.grpc.javadsl.{ MetadataBuilder => JMetadataBuilder }
 import pekko.japi.function.{ Function => JFunction }
 import pekko.persistence.query.NoOffset
@@ -41,15 +44,21 @@ import pekko.projection.grpc.replication.scaladsl.ReplicationSettings
 import pekko.projection.grpc.replication.javadsl.{ ReplicationSettings => JReplicationSettings }
 import pekko.projection.grpc.replication.javadsl.{ ReplicationProjectionProvider => JReplicationProjectionProvider }
 import com.typesafe.config.ConfigFactory
+import io.grpc.Status
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import java.time.Duration
 import java.util.Collections
 import java.util.Optional
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Predicate
 
+import scala.concurrent.Await
+import scala.concurrent.Future
 import scala.concurrent.duration.DurationInt
+import scala.jdk.OptionConverters._
 
 class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
 
@@ -531,6 +540,71 @@ class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
         val javaDestination = javaAccepting.eventProducerPushDestination.get
         javaDestination.acceptedStreamId shouldBe javaType
         javaDestination.asScala.replicationSettings.map(_.streamId) shouldBe Some(javaType)
+      } finally {
+        kit.shutdownTestKit()
+      }
+    }
+
+    "use the event producer interceptor for the push destination of edge replication" in {
+      val kit = ActorTestKit("replication-settings-edge-interceptor", clusterConfig)
+      try {
+        implicit val system: ActorSystem[?] = kit.system
+        val allowed = new MetadataBuilder().addText("x-token", "secret").build()
+        val denied = new MetadataBuilder().addText("x-token", "wrong").build()
+        def authenticate(token: Option[String]): Unit =
+          if (!token.contains("secret")) throw new GrpcServiceException(Status.UNAUTHENTICATED)
+
+        val scalaType = "edge-interceptor"
+        Replication
+          .grpcReplication[MyCommand, String, Unit](
+            scalaSettings("edge-no-interceptor", Set.empty).withEdgeReplication(true))(scalaBehaviorFactory)
+          .eventProducerPushDestination
+          .get
+          .interceptor shouldBe empty
+        val scalaIntercepted = new AtomicReference[String]
+        val interceptor = Replication
+          .grpcReplication[MyCommand, String, Unit](
+            scalaSettings(scalaType, Set.empty)
+              .withEdgeReplication(true)
+              .withEventProducerInterceptor { (streamId, metadata) =>
+                scalaIntercepted.set(streamId)
+                authenticate(metadata.getText("x-token"))
+                Future.successful(Done)
+              })(scalaBehaviorFactory)
+          .eventProducerPushDestination
+          .get
+          .interceptor
+          .get
+        Await.result(interceptor.intercept(scalaType, allowed), 3.seconds) shouldBe Done
+        scalaIntercepted.get shouldBe scalaType
+        intercept[GrpcServiceException] {
+          Await.result(interceptor.intercept(scalaType, denied), 3.seconds)
+        }.status.getCode shouldBe Status.Code.UNAUTHENTICATED
+
+        // the Java Replication creates its handler from the Java destination
+        val javaType = "java-edge-interceptor"
+        val javaIntercepted = new AtomicReference[String]
+        val javaInterceptor = JReplication
+          .grpcReplication(
+            javaSettings(javaType, Collections.emptySet[JReplica]())
+              .withEdgeReplication(true)
+              .withEventProducerInterceptor { (streamId, metadata) =>
+                javaIntercepted.set(streamId)
+                authenticate(metadata.getText("x-token").toScala)
+                CompletableFuture.completedFuture(Done)
+              },
+            javaBehaviorFactory,
+            system)
+          .eventProducerPushDestination
+          .get
+          .asScala
+          .interceptor
+          .get
+        Await.result(javaInterceptor.intercept(javaType, allowed), 3.seconds) shouldBe Done
+        javaIntercepted.get shouldBe javaType
+        intercept[GrpcServiceException] {
+          Await.result(javaInterceptor.intercept(javaType, denied), 3.seconds)
+        }.status.getCode shouldBe Status.Code.UNAUTHENTICATED
       } finally {
         kit.shutdownTestKit()
       }

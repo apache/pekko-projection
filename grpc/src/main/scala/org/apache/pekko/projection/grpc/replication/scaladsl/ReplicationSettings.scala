@@ -229,7 +229,10 @@ final class ReplicationSettings[Command] private (
     copy(projectionProvider = projectionProvider)
 
   /**
-   * Add an interceptor to the gRPC event producer for example for authentication of incoming requests
+   * Add an interceptor to the gRPC event producer for example for authentication of incoming requests.
+   *
+   * When edge replication is accepted, with `withEdgeReplication`, the interceptor is also invoked for the
+   * incoming connections of the edge replicas that push events.
    */
   def withEventProducerInterceptor(interceptor: EventProducerInterceptor): ReplicationSettings[Command] =
     copy(producerInterceptor = Some(interceptor))
@@ -274,6 +277,9 @@ final class ReplicationSettings[Command] private (
 
   /**
    * Allow edge replicas to connect and replicate updates, default is to not allow.
+   *
+   * The interceptor of `withEventProducerInterceptor` is also invoked for the incoming connections of the edge
+   * replicas that push events, with the same stream id and the request metadata of the connection.
    *
    * @since 2.0.0
    */

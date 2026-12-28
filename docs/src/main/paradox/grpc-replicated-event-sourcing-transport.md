@@ -223,6 +223,9 @@ edge replica when the entity has stored it. A delivery that fails or times out i
 
 The producer filter of the @apidoc[ReplicationSettings] is also applied to the events that the edge replica pushes.
 
+The interceptor of `withEventProducerInterceptor` in the @apidoc[ReplicationSettings] of the cloud replica is also
+invoked for the connections of the edge replicas that push events, see @ref:[Access control](#access-control).
+
 Both the edge replicas and the cloud replicas must run a version that supports edge replication.
 
 ### Serialization of events
@@ -292,3 +295,10 @@ The consumer can pass metadata, such as auth headers, in each request to the pro
 Authentication and authorization for the producer can be done by implementing an @apidoc[EventProducerInterceptor] and passing
 it to the `grpcServiceHandler` method during producer bootstrap. The interceptor is invoked with the stream id and
 gRPC request metadata for each incoming request and can return a suitable error through @apidoc[GrpcServiceException]
+
+When @ref:[edge replication](#edge-replication) is accepted, the interceptor that is defined with
+`withEventProducerInterceptor` in the @apidoc[ReplicationSettings] is also invoked for each incoming connection of an
+edge replica that pushes events, both in the handler from `createSingleServiceHandler` and in the
+`eventProducerPushDestination`. An edge replica sends the `additionalRequestMetadata` of the
+@apidoc[pekko.projection.grpc.replication.*.Replica] in both directions, when it consumes events and when it pushes
+events, so the same interceptor can authenticate both.

@@ -22,6 +22,7 @@ import java.util.{ Set => JSet }
 
 import scala.jdk.CollectionConverters._
 import scala.jdk.DurationConverters._
+import scala.jdk.OptionConverters._
 
 import org.apache.pekko
 import pekko.actor.typed.ActorSystem
@@ -38,6 +39,7 @@ import pekko.projection.grpc.consumer.ConsumerFilter
 import pekko.projection.grpc.internal.TopicFilter
 import pekko.projection.grpc.producer.EventProducerSettings
 import pekko.projection.grpc.producer.javadsl.EventProducerInterceptor
+import pekko.projection.grpc.producer.javadsl.EventProducerInterceptorAdapter
 import pekko.projection.grpc.replication.internal.ReplicaImpl
 import pekko.projection.grpc.replication.internal.ReplicationProjectionProviderAdapter
 import pekko.projection.grpc.replication.scaladsl.{ ReplicationSettings => SReplicationSettings }
@@ -210,7 +212,10 @@ final class ReplicationSettings[Command] private (
     copy(projectionProvider = projectionProvider)
 
   /**
-   * Add an interceptor to the gRPC event producer for example for authentication of incoming requests
+   * Add an interceptor to the gRPC event producer for example for authentication of incoming requests.
+   *
+   * When edge replication is accepted, with `withEdgeReplication`, the interceptor is also invoked for the
+   * incoming connections of the edge replicas that push events.
    */
   def withEventProducerInterceptor(interceptor: EventProducerInterceptor): ReplicationSettings[Command] =
     copy(eventProducerInterceptor = Optional.of(interceptor))
@@ -258,6 +263,9 @@ final class ReplicationSettings[Command] private (
 
   /**
    * Allow edge replicas to connect and replicate updates, default is to not allow.
+   *
+   * The interceptor of `withEventProducerInterceptor` is also invoked for the incoming connections of the edge
+   * replicas that push events, with the same stream id and the request metadata of the connection.
    *
    * @since 2.0.0
    */
@@ -330,8 +338,8 @@ final class ReplicationSettings[Command] private (
    * INTERNAL API
    */
   @InternalApi
-  private[pekko] def toScala: SReplicationSettings[Command] =
-    SReplicationSettings[Command](
+  private[pekko] def toScala: SReplicationSettings[Command] = {
+    val scalaSettings = SReplicationSettings[Command](
       entityTypeKey = entityTypeKey.asScala,
       selfReplicaId = selfReplicaId,
       eventProducerSettings = eventProducerSettings,
@@ -345,5 +353,10 @@ final class ReplicationSettings[Command] private (
       .withEdgeReplicationDeliveryRetries(edgeReplicationDeliveryRetries)
       .withEdgeReplicationDeliveryMinBackoff(edgeReplicationDeliveryMinBackoff.toScala)
       .withEdgeReplicationDeliveryMaxBackoff(edgeReplicationDeliveryMaxBackoff.toScala)
+    // the interceptor also guards the push destination of edge replication, which is created from the Scala settings
+    eventProducerInterceptor.toScala.fold(scalaSettings) { interceptor =>
+      scalaSettings.withEventProducerInterceptor(new EventProducerInterceptorAdapter(interceptor))
+    }
+  }
 
 }
