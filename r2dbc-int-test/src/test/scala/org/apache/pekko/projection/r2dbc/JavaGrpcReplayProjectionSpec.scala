@@ -197,7 +197,12 @@ class JavaGrpcReplayProjectionSpec
           val _ = Await.ready(journal.close().asScala, 10.seconds)
         }
       } finally {
-        queue.complete()
+        // Closing the journal cancels the response stream, which completes the queue asynchronously. Completing a
+        // queue that is already completed throws, and that would replace the result of the test.
+        try queue.complete()
+        catch {
+          case _: IllegalStateException =>
+        }
         val _ = Await.ready(binding.terminate(3.seconds), 10.seconds)
       }
     }
