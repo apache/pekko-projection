@@ -57,6 +57,34 @@ Methods that were deprecated in the 1.x releases have been removed.
 | `SlickProjection.dropOffsetTableIfExists` | `SlickProjection.dropTablesIfExists` |
 | `JdbcHandler.fromFunction` (Java DSL) with a Scala function | `JdbcHandler.fromFunction` with a Java functional interface |
 
+### Java API changes
+
+The Java DSL has been reviewed. Code that passes lambdas or method references to these methods compiles without
+changes, but it needs to be recompiled, since the changes are not binary compatible.
+
+Scala types are no longer used in these Java DSL signatures:
+
+| Method (Java DSL) | 1.x | 2.0 |
+|---|---|---|
+| `Handler.fromFunction` | takes a `scala.Function1` | takes a `java.util.function.Function` |
+| `R2dbcSession.select` and `R2dbcSession.selectOne` | take a `scala.Function1` in a second parameter list | take a `java.util.function.Function` as the second parameter |
+| `TestSourceProvider.withExtractCreationTimeFunction` | the function returns a Scala `Long`, which is `Object` in Java | the function returns a `java.lang.Long` |
+
+Scala code that calls the Java DSL `R2dbcSession.select` or `R2dbcSession.selectOne` has to pass the row mapping
+function as the second argument, `session.select(statement, mapRow)`, instead of in a second parameter list.
+
+The type parameters of function, supplier and collection parameters have been widened with wildcards, for example
+`Supplier<? extends Handler<Envelope>>` instead of `Supplier<Handler<Envelope>>`. A function, supplier or collection
+that is declared with a subtype or a supertype is now accepted. This applies to:
+
+* the handler suppliers of `CassandraProjection`, `JdbcProjection`, `R2dbcProjection` and `TestProjection`, and the
+  session suppliers of `JdbcProjection`
+* `Handler.fromFunction`, `JdbcHandler.fromFunction` and `R2dbcHandler.fromFunction`
+* `TestSourceProvider` and `TestProjection.withOffsetStoreFactory`
+* `R2dbcSession.withSession`, `R2dbcSession.update`, `R2dbcSession.select` and `R2dbcSession.selectOne`
+
+Code that explicitly declares a variable with the old parameter type still compiles.
+
 ### pekko-projection-slick
 
 Slick has been upgraded from 3.5.1 to 3.6.1. See the [Slick release notes](https://github.com/slick/slick/releases)
@@ -94,3 +122,13 @@ Apache Pekko Projection 2.0 includes pekko-projection-grpc, which corresponds to
 configuration paths start with `pekko.projection.grpc` instead of `akka.projection.grpc`, and the packages with
 `org.apache.pekko.projection.grpc` instead of `akka.projection.grpc`. The wire protocol has its own Protobuf package,
 so an Akka producer and an Apache Pekko consumer, or the other way around, can't be connected.
+
+The Java DSL of pekko-projection-grpc differs from akka-projection-grpc in these signatures:
+
+* `Transformation.registerOrElseMapper` and `Transformation.registerAsyncOrElseMapper` of the producer take a
+  `java.util.function.Function` instead of a `scala.Function1`.
+* `Replication.entityRefFactory` returns a `java.util.function.Function` instead of a `scala.Function1`.
+* `Replica.getAdditionalQueryRequestMetadata` returns the `org.apache.pekko.grpc.javadsl.Metadata` instead of the
+  `scaladsl` one.
+* Function, predicate and collection parameters have been widened with wildcards, for example
+  `Set<? extends Replica>` in `ReplicationSettings.create`.
