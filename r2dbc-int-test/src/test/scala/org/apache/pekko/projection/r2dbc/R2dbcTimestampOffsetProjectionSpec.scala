@@ -930,8 +930,10 @@ class R2dbcTimestampOffsetProjectionSpec
       offsetShouldBeEmpty()
       projectionTestKit.run(projection) {
         projectedValueShouldBe("e1|e2|e5")
+        // the offset of the filtered e6 is stored on its own, after the transaction of e5, so the projection must
+        // still be running until that offset has been stored
+        offsetShouldBe(envelopes.last.offset)
       }
-      offsetShouldBe(envelopes.last.offset)
     }
 
   }
