@@ -33,6 +33,7 @@ import pekko.persistence.typed.scaladsl.ReplicatedEventSourcing
 import pekko.projection.grpc.producer.javadsl.EventProducer
 import pekko.projection.grpc.producer.javadsl.EventProducerSource
 import pekko.projection.grpc.replication.internal.ReplicationImpl
+import java.util.Collections
 import java.util.concurrent.CompletionStage
 import java.util.function.Predicate
 
@@ -145,7 +146,10 @@ object Replication {
       override def eventProducerService: EventProducerSource = jEventProducerSource
 
       override def createSingleServiceHandler(): JFunction[HttpRequest, CompletionStage[HttpResponse]] =
-        EventProducer.grpcServiceHandler(system, jEventProducerSource)
+        EventProducer.grpcServiceHandler(
+          system,
+          Collections.singleton(jEventProducerSource),
+          settings.eventProducerInterceptor)
 
       override def entityTypeKey: EntityTypeKey[Command] =
         scalaRESOG.entityTypeKey.asJava
