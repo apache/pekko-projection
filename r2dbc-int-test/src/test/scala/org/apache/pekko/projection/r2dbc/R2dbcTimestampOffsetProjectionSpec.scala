@@ -18,6 +18,7 @@ import java.time.{ Duration => JDuration }
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import scala.annotation.tailrec
 import scala.collection.immutable
 import scala.concurrent.Await
@@ -520,6 +521,243 @@ class R2dbcTimestampOffsetProjectionSpec
             reopened.storedSeqNr(pid) shouldBe 5L
           }
         } finally skipTestKit.shutdownTestKit()
+      }
+    }
+
+    List(false, true).foreach { grouped =>
+      val name = if (grouped) "grouped" else "exactly-once"
+      s"not store offset of a rejected envelope when using RecoveryStrategy.skip for $name projection" in {
+        val pid = UUID.randomUUID().toString
+        val projectionId = genRandomProjectionId()
+        val envelopes = createEnvelopes(pid, 3)
+        // seqNr 3 is first rejected because seqNr 2 is missing, and there is no replay support
+        val input = Vector(envelopes(0), backtrackingEnvelope(envelopes(2)), envelopes(1), envelopes(2))
+        val sourceProvider = createBacktrackingSourceProvider(input)
+        val handled = new AtomicReference(Vector.empty[String])
+
+        def process(envelope: EventEnvelope[String]): Future[Done] =
+          if (envelope.sequenceNr == 1) Future.failed(TestException("failed to process event"))
+          else {
+            handled.updateAndGet(_ :+ envelope.event)
+            Future.successful(Done)
+          }
+
+        val projection =
+          if (grouped)
+            R2dbcProjection
+              .groupedWithin(
+                projectionId,
+                Some(settings),
+                sourceProvider,
+                handler = () => R2dbcHandler[Seq[EventEnvelope[String]]]((_, group) => process(group.head)))
+              .withGroup(1, 1.minute)
+              .withRecoveryStrategy(HandlerRecoveryStrategy.skip)
+          else
+            R2dbcProjection
+              .exactlyOnce(
+                projectionId,
+                Some(settings),
+                sourceProvider,
+                handler = () => R2dbcHandler[EventEnvelope[String]]((_, envelope) => process(envelope)))
+              .withRecoveryStrategy(HandlerRecoveryStrategy.skip)
+
+        projectionTestKit.run(projection) {
+          // seqNr 2 and 3 would be seen as duplicates if the offset of the rejected envelope had been stored
+          handled.get() shouldBe Vector("e2", "e3")
+          val reopened = createOffsetStore(projectionId, sourceProvider)
+          reopened.readOffset[TimestampOffset]().futureValue
+          reopened.storedSeqNr(pid) shouldBe 3L
+        }
+      }
+    }
+
+    "only store offsets of accepted envelopes when a group is skipped with RecoveryStrategy.skip" in {
+      val pid = UUID.randomUUID().toString
+      val projectionId = genRandomProjectionId()
+      val envelopes = createEnvelopes(pid, 3)
+      // In the first group seqNr 1 is accepted and seqNr 3 is rejected because seqNr 2 is missing.
+      val input = Vector(envelopes(0), envelopes(2), envelopes(1), envelopes(2))
+      val sourceProvider = createBacktrackingSourceProvider(input)
+      val handled = new AtomicReference(Vector.empty[String])
+
+      val projection =
+        R2dbcProjection
+          .groupedWithin(
+            projectionId,
+            Some(settings),
+            sourceProvider,
+            handler = () =>
+              R2dbcHandler[Seq[EventEnvelope[String]]] { (_, group) =>
+                if (group.exists(_.sequenceNr == 1)) Future.failed(TestException("failed to process group"))
+                else {
+                  handled.updateAndGet(_ ++ group.map(_.event))
+                  Future.successful(Done)
+                }
+              })
+          .withGroup(2, 1.minute)
+          .withRecoveryStrategy(HandlerRecoveryStrategy.skip)
+
+      projectionTestKit.run(projection) {
+        // seqNr 2 and 3 would be seen as duplicates if the offset of the rejected envelope had been stored
+        handled.get() shouldBe Vector("e2", "e3")
+        val reopened = createOffsetStore(projectionId, sourceProvider)
+        reopened.readOffset[TimestampOffset]().futureValue
+        reopened.storedSeqNr(pid) shouldBe 3L
+      }
+    }
+
+    "store offsets of accepted envelopes when a group is skipped because of a rejected backtracking envelope" in {
+      val Seq(a, b, c, d) = (1 to 4).map(_ => UUID.randomUUID().toString)
+      def env(pid: Pid, name: String, seqNr: Long): EventEnvelope[String] =
+        createEnvelope(pid, seqNr, tick().instant(), s"$name$seqNr")
+      val projectionId = genRandomProjectionId()
+      val live = Vector(env(a, "a", 1), env(b, "b", 1), env(c, "c", 1), env(d, "d", 1))
+      // b2 is missing, and there is no replay support. In groups of 2 that is [a2, b3] [a3, c2] [c3, d2] [d3, a4]
+      val fromBacktracking = Vector(
+        env(a, "a", 2),
+        env(b, "b", 3),
+        env(a, "a", 3),
+        env(c, "c", 2),
+        env(c, "c", 3),
+        env(d, "d", 2),
+        env(d, "d", 3),
+        env(a, "a", 4))
+      val source = TestSourceProvider[TimestampOffset, EventEnvelope[String]](
+        Source(live ++ fromBacktracking.map(backtrackingEnvelope)),
+        _.offset.asInstanceOf[TimestampOffset])
+        .withStartSourceFrom { (_, _) => false } // include all
+        .withAllowCompletion(true)
+      val sourceProvider =
+        new TestTimestampSourceProvider(live ++ fromBacktracking, source, persistenceExt.numberOfSlices - 1)
+      val handled = new AtomicReference(Vector.empty[String])
+
+      val projection =
+        R2dbcProjection
+          .groupedWithin(
+            projectionId,
+            Some(settings),
+            sourceProvider,
+            handler = () =>
+              R2dbcHandler[Seq[EventEnvelope[String]]] { (_, group) =>
+                handled.updateAndGet(_ ++ group.map(_.event))
+                Future.successful(Done)
+              })
+          .withGroup(2, 1.minute)
+          .withRecoveryStrategy(HandlerRecoveryStrategy.skip)
+
+      projectionTestKit.run(projection) {
+        // The group [a2, b3] is skipped because of b3, after the accepted a2 was handled and its offset stored.
+        // Otherwise the following groups would be rejected too, a3 and then c2 via [a3, c2], and so on.
+        handled.get() shouldBe Vector("a1", "b1", "c1", "d1", "a2", "a3", "c2", "c3", "d2", "d3", "a4")
+        val reopened = createOffsetStore(projectionId, sourceProvider)
+        reopened.readOffset[TimestampOffset]().futureValue
+        reopened.storedSeqNr(a) shouldBe 4L
+        // the offset of the rejected b3 is not stored
+        reopened.storedSeqNr(b) shouldBe 1L
+        reopened.storedSeqNr(c) shouldBe 3L
+        reopened.storedSeqNr(d) shouldBe 3L
+      }
+    }
+
+    "handle the accepted envelopes of each group that is skipped because of a gap that is never filled" in {
+      val Seq(a, b, c, d) = (1 to 4).map(_ => UUID.randomUUID().toString)
+      def env(pid: Pid, name: String, seqNr: Long): EventEnvelope[String] =
+        createEnvelope(pid, seqNr, tick().instant(), s"$name$seqNr")
+      val projectionId = genRandomProjectionId()
+      val live = Vector(env(a, "a", 1), env(b, "b", 1), env(c, "c", 1), env(d, "d", 1))
+      // b2 is missing, and there is no replay support. In groups of 2 that is [a2, b3] [c2, b4] [d2, b5]
+      val fromBacktracking =
+        Vector(env(a, "a", 2), env(b, "b", 3), env(c, "c", 2), env(b, "b", 4), env(d, "d", 2), env(b, "b", 5))
+      val source = TestSourceProvider[TimestampOffset, EventEnvelope[String]](
+        Source(live ++ fromBacktracking.map(backtrackingEnvelope)),
+        _.offset.asInstanceOf[TimestampOffset])
+        .withStartSourceFrom { (_, _) => false } // include all
+        .withAllowCompletion(true)
+      val sourceProvider =
+        new TestTimestampSourceProvider(live ++ fromBacktracking, source, persistenceExt.numberOfSlices - 1)
+      val handled = new AtomicReference(Vector.empty[String])
+
+      val projection =
+        R2dbcProjection
+          .groupedWithin(
+            projectionId,
+            Some(settings),
+            sourceProvider,
+            handler = () =>
+              R2dbcHandler[Seq[EventEnvelope[String]]] { (_, group) =>
+                handled.updateAndGet(_ ++ group.map(_.event))
+                Future.successful(Done)
+              })
+          .withGroup(2, 1.minute)
+          .withRecoveryStrategy(HandlerRecoveryStrategy.skip)
+
+      projectionTestKit.run(projection) {
+        // Every group from backtracking has a rejected envelope of b and is skipped. The accepted envelope of each
+        // group is handled before that.
+        handled.get() shouldBe Vector("a1", "b1", "c1", "d1", "a2", "c2", "d2")
+        val reopened = createOffsetStore(projectionId, sourceProvider)
+        reopened.readOffset[TimestampOffset]().futureValue
+        reopened.storedSeqNr(a) shouldBe 2L
+        // the offsets of the rejected b3, b4 and b5 are not stored
+        reopened.storedSeqNr(b) shouldBe 1L
+        reopened.storedSeqNr(c) shouldBe 2L
+        reopened.storedSeqNr(d) shouldBe 2L
+      }
+    }
+
+    "store offsets of accepted envelopes when a group is skipped because an envelope could not be loaded" in {
+      val Seq(a, b, c, d) = (1 to 4).map(_ => UUID.randomUUID().toString)
+      def env(pid: Pid, name: String, seqNr: Long): EventEnvelope[String] =
+        createEnvelope(pid, seqNr, tick().instant(), s"$name$seqNr")
+      val projectionId = genRandomProjectionId()
+      val live = Vector(env(a, "a", 1), env(b, "b", 1), env(c, "c", 1), env(d, "d", 1))
+      // No event is missing, but a2 can't be loaded. In groups of 2 that is [a2, b2] [b3, c2] [b4, c3] [d2, c4]
+      val fromBacktracking = Vector(
+        env(a, "a", 2),
+        env(b, "b", 2),
+        env(b, "b", 3),
+        env(c, "c", 2),
+        env(b, "b", 4),
+        env(c, "c", 3),
+        env(d, "d", 2),
+        env(c, "c", 4))
+      val source = TestSourceProvider[TimestampOffset, EventEnvelope[String]](
+        Source(live ++ fromBacktracking.map(backtrackingEnvelope)),
+        _.offset.asInstanceOf[TimestampOffset])
+        .withStartSourceFrom { (_, _) => false } // include all
+        .withAllowCompletion(true)
+      val sourceProvider =
+        new TestTimestampSourceProvider(live ++ fromBacktracking, source, persistenceExt.numberOfSlices - 1) {
+          override def loadEnvelope[Event](persistenceId: String, sequenceNr: Long): Future[EventEnvelope[Event]] =
+            if (persistenceId == a && sequenceNr == 2) Future.failed(TestException("failed to load a2"))
+            else super.loadEnvelope(persistenceId, sequenceNr)
+        }
+      val handled = new AtomicReference(Vector.empty[String])
+
+      val projection =
+        R2dbcProjection
+          .groupedWithin(
+            projectionId,
+            Some(settings),
+            sourceProvider,
+            handler = () =>
+              R2dbcHandler[Seq[EventEnvelope[String]]] { (_, group) =>
+                handled.updateAndGet(_ ++ group.map(_.event))
+                Future.successful(Done)
+              })
+          .withGroup(2, 1.minute)
+          .withRecoveryStrategy(HandlerRecoveryStrategy.skip)
+
+      projectionTestKit.run(projection) {
+        // The group [a2, b2] is skipped. The following groups would be rejected if the offset of b2 had not been
+        // stored, b3 and with it c2, then c3, and so on.
+        handled.get() shouldBe Vector("a1", "b1", "c1", "d1", "b3", "c2", "b4", "c3", "d2", "c4")
+        val reopened = createOffsetStore(projectionId, sourceProvider)
+        reopened.readOffset[TimestampOffset]().futureValue
+        reopened.storedSeqNr(a) shouldBe 2L
+        reopened.storedSeqNr(b) shouldBe 4L
+        reopened.storedSeqNr(c) shouldBe 4L
+        reopened.storedSeqNr(d) shouldBe 2L
       }
     }
 

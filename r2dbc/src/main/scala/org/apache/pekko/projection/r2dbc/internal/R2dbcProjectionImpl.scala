@@ -16,6 +16,7 @@ package org.apache.pekko.projection.r2dbc.internal
 import java.util.concurrent.atomic.AtomicLong
 
 import scala.annotation.nowarn
+import scala.collection.immutable
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 import scala.concurrent.duration.FiniteDuration
@@ -40,8 +41,6 @@ import pekko.persistence.state.scaladsl.DurableStateStore
 import pekko.persistence.state.scaladsl.GetObjectResult
 import pekko.projection.BySlicesSourceProvider
 import pekko.projection.HandlerRecoveryStrategy
-import pekko.projection.HandlerRecoveryStrategy.Internal.RetryAndSkip
-import pekko.projection.HandlerRecoveryStrategy.Internal.Skip
 import pekko.projection.ProjectionContext
 import pekko.projection.ProjectionId
 import pekko.projection.RunningProjection
@@ -238,8 +237,11 @@ private[projection] object R2dbcProjectionImpl {
       offsetStore: R2dbcOffsetStore,
       r2dbcExecutor: R2dbcExecutor)(implicit ec: ExecutionContext, system: ActorSystem[?]): () => Handler[Envelope] = {
     () =>
-      new AdaptedR2dbcHandler(handlerFactory()) {
+      new AdaptedR2dbcHandler(handlerFactory()) with InflightWhenSkipped[Envelope] {
+        override protected def inflightOffsetStore: R2dbcOffsetStore = offsetStore
+
         override def process(envelope: Envelope): Future[Done] = {
+          clearFailed()
           import R2dbcOffsetStore.Validation._
           offsetStore
             .validate(envelope)
@@ -251,14 +253,16 @@ private[projection] object R2dbcProjectionImpl {
                 } else {
                   loadEnvelope(envelope, sourceProvider).flatMap { loadedEnvelope =>
                     val offset = extractOffsetPidSeqNr(sourceProvider, loadedEnvelope)
-                    r2dbcExecutor.withConnection("exactly-once handler") { conn =>
-                      // run users handler
-                      val session = new R2dbcSession(conn)
-                      delegate
-                        .process(session, loadedEnvelope)
-                        .flatMap { _ =>
-                          offsetStore.saveOffsetInTx(conn, offset)
-                        }
+                    trackFailed(loadedEnvelope :: Nil) {
+                      r2dbcExecutor.withConnection("exactly-once handler") { conn =>
+                        // run users handler
+                        val session = new R2dbcSession(conn)
+                        delegate
+                          .process(session, loadedEnvelope)
+                          .flatMap { _ =>
+                            offsetStore.saveOffsetInTx(conn, offset)
+                          }
+                      }
                     }
                   }
                 }
@@ -285,44 +289,62 @@ private[projection] object R2dbcProjectionImpl {
       implicit
       ec: ExecutionContext,
       system: ActorSystem[?]): () => Handler[Seq[Envelope]] = { () =>
-    new AdaptedR2dbcHandler(handlerFactory()) {
+    new AdaptedR2dbcHandler(handlerFactory()) with InflightWhenSkipped[Envelope] {
+      override protected def inflightOffsetStore: R2dbcOffsetStore = offsetStore
+
       override def process(envelopes: Seq[Envelope]): Future[Done] = {
+        clearFailed()
         import R2dbcOffsetStore.Validation._
         offsetStore.validateAll(envelopes).flatMap { isAcceptedEnvelopes =>
-          isAcceptedEnvelopes.foreach {
-            case (env, RejectedSeqNr) =>
-              triggerReplayIfPossible(sourceProvider, offsetStore, env)
-            case (env, RejectedBacktrackingSeqNr) =>
-              if (triggerReplayIfPossible(sourceProvider, offsetStore, env))
-                FutureDone
-              else
-                throwRejectedEnvelope(sourceProvider, env)
-            case _ =>
-          }
-
           val acceptedEnvelopes = isAcceptedEnvelopes.collect {
             case (env, Accepted) => env
           }
 
-          if (acceptedEnvelopes.isEmpty) {
-            FutureDone
-          } else {
-            Future.sequence(acceptedEnvelopes.map(env => loadEnvelope(env, sourceProvider))).flatMap {
-              loadedEnvelopes =>
-                val offsets = loadedEnvelopes.iterator.map(extractOffsetPidSeqNr(sourceProvider, _)).toVector
-                val filteredEnvelopes = loadedEnvelopes.filterNot(isFilteredEvent)
-                if (filteredEnvelopes.isEmpty) {
-                  offsetStore.saveOffsets(offsets)
-                } else {
-                  r2dbcExecutor.withConnection("grouped handler") { conn =>
-                    // run users handler
-                    val session = new R2dbcSession(conn)
-                    delegate.process(session, filteredEnvelopes).flatMap { _ =>
-                      offsetStore.saveOffsetsInTx(conn, offsets)
+          // A rejected envelope from backtracking, without replay support, fails the whole group. That is done after
+          // the accepted envelopes of the group have been handled and their offsets stored. Otherwise a gap that is
+          // never filled would also lose the accepted envelopes of every later group with an envelope of that
+          // persistence id.
+          val notReplayed = isAcceptedEnvelopes.flatMap {
+            case (env, RejectedSeqNr) =>
+              triggerReplayIfPossible(sourceProvider, offsetStore, env)
+              None
+            case (env, RejectedBacktrackingSeqNr) =>
+              if (triggerReplayIfPossible(sourceProvider, offsetStore, env)) None
+              else Some(env)
+            case _ =>
+              None
+          }
+
+          val processAccepted =
+            if (acceptedEnvelopes.isEmpty) {
+              FutureDone
+            } else {
+              // All accepted envelopes of the group, also the filtered events that are not seen by the handler. They are
+              // tracked before they are loaded, so that their offsets are stored when the group is skipped because one
+              // of them could not be loaded.
+              trackFailed(acceptedEnvelopes) {
+                Future.sequence(acceptedEnvelopes.map(env => loadEnvelope(env, sourceProvider))).flatMap {
+                  loadedEnvelopes =>
+                    val offsets = loadedEnvelopes.iterator.map(extractOffsetPidSeqNr(sourceProvider, _)).toVector
+                    val filteredEnvelopes = loadedEnvelopes.filterNot(isFilteredEvent)
+                    if (filteredEnvelopes.isEmpty) {
+                      offsetStore.saveOffsets(offsets)
+                    } else {
+                      r2dbcExecutor.withConnection("grouped handler") { conn =>
+                        // run users handler
+                        val session = new R2dbcSession(conn)
+                        delegate.process(session, filteredEnvelopes).flatMap { _ =>
+                          offsetStore.saveOffsetsInTx(conn, offsets)
+                        }
+                      }
                     }
-                  }
                 }
+              }
             }
+
+          notReplayed.headOption match {
+            case Some(env) => processAccepted.map(_ => throwRejectedEnvelope(sourceProvider, env))
+            case None      => processAccepted
           }
         }
       }
@@ -350,7 +372,7 @@ private[projection] object R2dbcProjectionImpl {
                   FutureDone
                 } else {
                   loadEnvelope(envelope, sourceProvider).flatMap { loadedEnvelope =>
-                    trackFailed(loadedEnvelope) {
+                    trackFailed(loadedEnvelope :: Nil) {
                       r2dbcExecutor
                         .withConnection("at-least-once handler") { conn =>
                           // run users handler
@@ -399,7 +421,7 @@ private[projection] object R2dbcProjectionImpl {
                   FutureDone
                 } else {
                   loadEnvelope(envelope, sourceProvider).flatMap { loadedEnvelope =>
-                    trackFailed(loadedEnvelope)(delegate.process(loadedEnvelope))
+                    trackFailed(loadedEnvelope :: Nil)(delegate.process(loadedEnvelope))
                       .map { _ =>
                         offsetStore.addInflight(loadedEnvelope)
                         Done
@@ -565,32 +587,35 @@ private[projection] object R2dbcProjectionImpl {
   }
 
   /**
-   * The offset of an envelope is only saved if it is inflight, and later envelopes for the same persistence id are
-   * rejected if there is a gap in the sequence numbers. An envelope that was accepted, but then skipped by the recovery
-   * strategy because the user handler failed, must therefore also be added as inflight.
+   * The offset of a skipped envelope is only saved if it is inflight, and later envelopes for the same persistence id
+   * are rejected if there is a gap in the sequence numbers. An envelope that was accepted, but then skipped by the
+   * recovery strategy because the user handler failed, must therefore also be added as inflight. For a grouped handler
+   * that is all accepted envelopes of the group, also when one of them could not be loaded.
    *
-   * Envelopes that were rejected or could not be loaded are not added, because that would hide missing events.
+   * Envelopes that were rejected are not added, because that would hide missing events. A single envelope that could not
+   * be loaded, when the handler is not grouped, is not added either.
    */
   private trait InflightWhenSkipped[Envelope] extends HandlerWithSkip {
-    // envelopes are processed one at a time, but not by the same thread
-    @volatile private var failed: Option[Envelope] = None
+    // envelopes, or groups of envelopes, are processed one at a time, but not by the same thread
+    @volatile private var failed: immutable.Seq[Envelope] = Nil
 
     protected def inflightOffsetStore: R2dbcOffsetStore
 
     protected def clearFailed(): Unit =
-      failed = None
+      failed = Nil
 
-    protected def trackFailed(envelope: Envelope)(process: => Future[Done])(
+    protected def trackFailed(envelopes: immutable.Seq[Envelope])(process: => Future[Done])(
         implicit ec: ExecutionContext): Future[Done] =
       // also covers that the user handler throws instead of returning a failed Future
       Future.delegate(process).recoverWith {
         case exc =>
-          failed = Some(envelope)
+          failed = envelopes
           Future.failed(exc)
       }
 
     override def skipped(): Unit = {
-      failed.foreach(inflightOffsetStore.addInflight(_))
+      val envelopes = failed
+      if (envelopes.nonEmpty) inflightOffsetStore.addInflights(envelopes)
       clearFailed()
     }
   }
@@ -740,17 +765,6 @@ private[projection] class R2dbcProjectionImpl[Offset, Envelope](
     implicit val executionContext: ExecutionContext = system.executionContext
     override val logger: LoggingAdapter = Logging(system.classicSystem, classOf[R2dbcProjectionImpl[?, ?]])
 
-    private val isExactlyOnceWithSkip: Boolean =
-      offsetStrategy match {
-        case ExactlyOnce(recoveryStrategyOpt) =>
-          // same fallback to the configured strategy as in InternalProjectionState
-          recoveryStrategyOpt.getOrElse(settings.recoveryStrategy) match {
-            case Skip | _: RetryAndSkip => true
-            case _                      => false
-          }
-        case _ => false
-      }
-
     override def readPaused(): Future[Boolean] =
       offsetStore.readManagementState().map(_.exists(_.paused))
 
@@ -772,7 +786,9 @@ private[projection] class R2dbcProjectionImpl[Offset, Envelope](
       import R2dbcProjectionImpl.FutureDone
       val envelope = projectionContext.envelope
 
-      if (offsetStore.isInflight(envelope) || isExactlyOnceWithSkip) {
+      // For exactlyOnce this is only called when the envelope is skipped. The adapted handler has then added the
+      // envelope as inflight if it was accepted, see InflightWhenSkipped. A rejected envelope is not inflight.
+      if (offsetStore.isInflight(envelope)) {
         val offset = extractOffsetPidSeqNr(projectionContext.offset, envelope)
         offsetStore
           .saveOffset(offset)
@@ -796,15 +812,13 @@ private[projection] class R2dbcProjectionImpl[Offset, Envelope](
         batch: Seq[ProjectionContextImpl[Offset, Envelope]]): Future[Done] = {
       import R2dbcProjectionImpl.FutureDone
 
+      // For exactlyOnce this is only called when the group is skipped. The adapted handler has then added the
+      // accepted envelopes of the group as inflight, see InflightWhenSkipped. Rejected envelopes are not inflight.
       val acceptedContexts =
-        if (isExactlyOnceWithSkip)
-          batch.toVector
-        else {
-          batch.iterator.filter { ctx =>
-            val env = ctx.envelope
-            offsetStore.isInflight(env)
-          }.toVector
-        }
+        batch.iterator.filter { ctx =>
+          val env = ctx.envelope
+          offsetStore.isInflight(env)
+        }.toVector
 
       if (acceptedContexts.isEmpty) {
         FutureDone
