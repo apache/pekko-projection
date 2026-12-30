@@ -137,8 +137,11 @@ private[pekko] class EventPusherConsumerServiceImpl(
       ConsumeEventOut.Message.Start(
         ConsumerEventStart(ProtobufProtocolConversions.toProtoFilterCriteria(destination.settings.filters))))
 
+    // Without a transformation the event is only stored, and the journal can do that with the serialized event.
+    val deserializeEvents = transformation ne EventProducerPushDestination.Transformation.identity
+
     val acks = in
-      .mapConcat(toEnvelope(_).toList)
+      .mapConcat(toEnvelope(_, deserializeEvents).toList)
       .map { original =>
         // ack must use the original persistence id
         val ack = ConsumerEventAck(original.persistenceId, original.sequenceNr)
@@ -155,7 +158,7 @@ private[pekko] class EventPusherConsumerServiceImpl(
     Source.single(start).concat(acks)
   }
 
-  private def toEnvelope(in: ConsumeEventIn): Option[EventEnvelope[Any]] =
+  private def toEnvelope(in: ConsumeEventIn, deserializeEvents: Boolean): Option[EventEnvelope[Any]] =
     in.message match {
       case ConsumeEventIn.Message.Event(event) =>
         if (event.payload.isEmpty)
@@ -163,7 +166,9 @@ private[pekko] class EventPusherConsumerServiceImpl(
           throw new GrpcServiceException(
             Status.INVALID_ARGUMENT.withDescription(
               s"Event of persistenceId [${event.persistenceId}] with seqNr [${event.seqNr}] has no payload"))
-        Some(ProtobufProtocolConversions.eventToEnvelope[Any](event, protoAnySerialization))
+        Some(
+          if (deserializeEvents) ProtobufProtocolConversions.eventToEnvelope[Any](event, protoAnySerialization)
+          else ProtobufProtocolConversions.eventToSerializedEventEnvelope(event, protoAnySerialization))
       case ConsumeEventIn.Message.FilteredEvent(filtered) =>
         Some(
           ProtobufProtocolConversions

@@ -62,6 +62,17 @@ public class EventProducerPushDestinationCompileTest {
     return destination;
   }
 
+  public static EventProducerPushDestination deserializeEvents(ActorSystem<?> system) {
+    // #deserializeEvents
+    EventProducerPushDestination destination =
+        EventProducerPushDestination.create("stream-id", protoDescriptors, system)
+            .withTransformation(
+                Transformation.identity()
+                    .registerOrElsePayloadMapper(envelope -> envelope.getOptionalEvent()));
+    // #deserializeEvents
+    return destination;
+  }
+
   public static EventProducerPushDestination withTransformations(ActorSystem<?> system) {
     // #consumerTransformation
     EventProducerPushDestination destination =

@@ -63,6 +63,16 @@ object EventProducerPushSample {
     destination
   }
 
+  def deserializeEvents()(implicit system: ActorSystem[?]): EventProducerPushDestination = {
+    // #deserializeEvents
+    val destination =
+      EventProducerPushDestination("stream-id", protoDescriptors)
+        .withTransformation(
+          EventProducerPushDestination.Transformation.identity.registerOrElsePayloadMapper(_.eventOption))
+    // #deserializeEvents
+    destination
+  }
+
   def consumerTransformation()(implicit system: ActorSystem[?]): EventProducerPushDestination = {
     // #consumerTransformation
     val destination =

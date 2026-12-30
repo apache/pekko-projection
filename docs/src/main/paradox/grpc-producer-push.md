@@ -67,6 +67,21 @@ Events are stored in the default journal, or the journal defined with `withJourn
 id and sequence number that they had in the producer, so the journal must not also have entities of its own with the same
 persistence ids.
 
+When there is no transformation in the consumer, the events are passed to the journal as they were serialized by the
+producer, without deserializing and serializing them again. This is supported by the R2DBC, JDBC and Cassandra journals
+of Pekko, from version 2.0.0. An event that can't be deserialized is then not detected until it is read from the journal,
+and event adapters for the write side of the journal are not used for these events.
+
+Other journals, such as the in-memory journals for testing, may return the `SerializedEvent` wrapper instead of the
+event. If you use such a journal, or need the event adapters, register a transformation that keeps the event, and then
+the events are deserialized:
+
+Scala
+:  @@snip [EventProducerPushSample.scala](/grpc-test/src/test/scala/org/apache/pekko/projection/grpc/producer/scaladsl/EventProducerPushSample.scala) { #deserializeEvents }
+
+Java
+:  @@snip [EventProducerPushDestinationCompileTest.java](/grpc-test/src/test/java/org/apache/pekko/projection/grpc/consumer/javadsl/EventProducerPushDestinationCompileTest.java) { #deserializeEvents }
+
 ### Consumer defined filters
 
 The consumer can define filters for what events it wants the producers to send. Filtered events will still have an entry

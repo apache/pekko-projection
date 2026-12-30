@@ -46,6 +46,7 @@ import pekko.projection.grpc.internal.proto.RemoveIncludeRegexEntityIds
 import pekko.projection.grpc.internal.proto.RemoveIncludeTags
 import pekko.projection.grpc.internal.proto.RemoveIncludeTopics
 import pekko.projection.grpc.producer.scaladsl.EventProducer.Transformation
+import com.google.protobuf.any.{ Any => ScalaPbAny }
 import com.google.protobuf.timestamp.Timestamp
 
 /**
@@ -165,10 +166,27 @@ import com.google.protobuf.timestamp.Timestamp
     }
   }
 
-  def eventToEnvelope[Evt](event: Event, protoAnySerialization: ProtoAnySerialization): EventEnvelope[Evt] = {
+  def eventToEnvelope[Evt](event: Event, protoAnySerialization: ProtoAnySerialization): EventEnvelope[Evt] =
+    toEnvelope[Evt](event, protoAnySerialization.deserialize(_), protoAnySerialization)
+
+  /**
+   * The event in the envelope is a `SerializedEvent`, unless it has to be deserialized to know how
+   * it would be serialized.
+   */
+  def eventToSerializedEventEnvelope(
+      event: Event,
+      protoAnySerialization: ProtoAnySerialization): EventEnvelope[Any] =
+    toEnvelope[Any](
+      event,
+      payload => protoAnySerialization.toSerializedEvent(payload).getOrElse(protoAnySerialization.deserialize(payload)),
+      protoAnySerialization)
+
+  private def toEnvelope[Evt](
+      event: Event,
+      toPayload: ScalaPbAny => Any,
+      protoAnySerialization: ProtoAnySerialization): EventEnvelope[Evt] = {
     val eventOffset = GrpcReadJournal.timestampOffset(event.offset.get, event.persistenceId, event.seqNr)
-    val evt =
-      event.payload.map(protoAnySerialization.deserialize(_).asInstanceOf[Evt])
+    val evt = event.payload.map(toPayload(_).asInstanceOf[Evt])
 
     val metadata: Option[Any] = event.metadata.map(protoAnySerialization.deserialize)
 

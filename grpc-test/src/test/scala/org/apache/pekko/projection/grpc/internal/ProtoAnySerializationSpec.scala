@@ -56,6 +56,18 @@ class ProtoAnySerializationSpec extends ScalaTestWithActorTestKit with AnyWordSp
 
   private val addLineItem = AddLineItem(name = "item", productId = "id", quantity = 10)
 
+  // must be the same as if the deserialized event had been serialized by the journal
+  private def shouldHaveSameSerializedEvent(serialization: ProtoAnySerialization, pbAny: ScalaPbAny, event: AnyRef) = {
+    val serializedEvent = serialization.toSerializedEvent(pbAny).get
+    val serializer = akkaSerialization.findSerializerFor(event)
+    serializedEvent.serializerId shouldBe serializer.identifier
+    serializedEvent.serializerManifest shouldBe Serializers.manifestFor(serializer, event)
+    serializedEvent.bytes shouldBe serializer.toBinary(event)
+    akkaSerialization
+      .deserialize(serializedEvent.bytes, serializedEvent.serializerId, serializedEvent.serializerManifest)
+      .get shouldBe event
+  }
+
   "ProtoAnySerialization" must {
     "serialize and deserialize Java proto message" in {
       val instant = Instant.now()
@@ -70,6 +82,7 @@ class ProtoAnySerializationSpec extends ScalaTestWithActorTestKit with AnyWordSp
       val deserializedEvent = serializationJava.deserialize(pbAny)
       deserializedEvent.getClass shouldBe classOf[com.google.protobuf.Timestamp]
       deserializedEvent shouldBe event
+      shouldHaveSameSerializedEvent(serializationJava, pbAny, event)
     }
 
     "encode and decode ScalaPb proto message" in {
@@ -78,6 +91,7 @@ class ProtoAnySerializationSpec extends ScalaTestWithActorTestKit with AnyWordSp
       pbAny.typeUrl shouldBe "type.googleapis.com/org.apache.pekko.projection.grpc.internal.TestEvent"
       val deserializedEvent = serializationScala.deserialize(pbAny)
       deserializedEvent shouldBe event
+      shouldHaveSameSerializedEvent(serializationScala, pbAny, event)
     }
 
     "pass through Java proto Any" in {
@@ -94,6 +108,7 @@ class ProtoAnySerializationSpec extends ScalaTestWithActorTestKit with AnyWordSp
         serializationJava.deserialize(pbAny).asInstanceOf[PbAny]
       deserializedEvent.getTypeUrl shouldBe typeUrl
       deserializedEvent.getValue.toString(StandardCharsets.UTF_8) shouldBe value
+      serializationJava.toSerializedEvent(pbAny) shouldBe None
     }
 
     "pass through ScalaPb Any and decode it as preferred Any Any" in {
@@ -113,6 +128,8 @@ class ProtoAnySerializationSpec extends ScalaTestWithActorTestKit with AnyWordSp
         serializationJava.deserialize(pbAny).asInstanceOf[PbAny]
       deserializedEventJava.getTypeUrl shouldBe typeUrl
       deserializedEventJava.getValue.toString(StandardCharsets.UTF_8) shouldBe value
+      serializationScala.toSerializedEvent(pbAny) shouldBe None
+      serializationJava.toSerializedEvent(pbAny) shouldBe None
     }
 
     "pass through Java proto Any with Google typeUrl" in {
@@ -134,6 +151,7 @@ class ProtoAnySerializationSpec extends ScalaTestWithActorTestKit with AnyWordSp
       val deserializedEvent = serializationJava.deserialize(pbAny).asInstanceOf[PbAny]
       deserializedEvent.getTypeUrl shouldBe typeUrl
       com.google.protobuf.Timestamp.parseFrom(deserializedEvent.getValue) shouldBe value
+      serializationJava.toSerializedEvent(pbAny) shouldBe None
     }
 
     "pass through ScalaPb Any with Google typeUrl" in {
@@ -148,6 +166,7 @@ class ProtoAnySerializationSpec extends ScalaTestWithActorTestKit with AnyWordSp
         serializationScala.deserialize(pbAny).asInstanceOf[ScalaPbAny]
       deserializedEvent.typeUrl shouldBe typeUrl
       TestEvent.parseFrom(deserializedEvent.value.toByteArray) shouldBe value
+      serializationScala.toSerializedEvent(pbAny) shouldBe None
     }
 
     "encode and decode with Pekko serialization with string manifest" in {
@@ -160,6 +179,7 @@ class ProtoAnySerializationSpec extends ScalaTestWithActorTestKit with AnyWordSp
 
       val deserializedEvent = serializationJava.deserialize(pbAny)
       deserializedEvent shouldBe event
+      shouldHaveSameSerializedEvent(serializationJava, pbAny, event)
     }
 
     "encode and decode with Pekko serialization without string manifest" in {
@@ -171,6 +191,13 @@ class ProtoAnySerializationSpec extends ScalaTestWithActorTestKit with AnyWordSp
 
       val deserializedEvent = serializationJava.deserialize(pbAny)
       deserializedEvent shouldBe event
+      shouldHaveSameSerializedEvent(serializationJava, pbAny, event)
+    }
+
+    "not convert to serialized event when the serializer or the message type is unknown" in {
+      serializationJava.toSerializedEvent(ScalaPbAny("ser.pekko.io/987654321:manifest", ByteString.EMPTY)) shouldBe None
+      serializationJava.toSerializedEvent(ScalaPbAny("type.googleapis.com/unknown.Type", ByteString.EMPTY)) shouldBe
+      None
     }
 
     "support se/deserializing java protobufs" in {

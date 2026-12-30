@@ -21,6 +21,8 @@ import org.apache.pekko
 import pekko.actor.typed.ActorSystem
 import pekko.actor.typed.scaladsl.LoggerOps
 import pekko.annotation.InternalApi
+import pekko.persistence.SerializedEvent
+import pekko.remote.serialization.ProtobufSerializer
 import pekko.serialization.SerializationExtension
 import pekko.serialization.Serializers
 import com.google.common.base.CaseFormat
@@ -57,14 +59,21 @@ import scalapb.options.Scalapb
      */
     def parseFrom(bytes: ByteString): T
 
+    /**
+     * The class of the messages returned by `parseFrom`.
+     */
+    def messageClass: Class[?]
+
   }
 
-  private final class JavaPbResolvedType[T <: Message](parser: Parser[T]) extends ResolvedType[T] {
+  private final class JavaPbResolvedType[T <: Message](parser: Parser[T], override val messageClass: Class[?])
+      extends ResolvedType[T] {
     override def parseFrom(bytes: ByteString): T = parser.parseFrom(bytes)
   }
 
   private final class ScalaPbResolvedType[T <: scalapb.GeneratedMessage](
-      companion: scalapb.GeneratedMessageCompanion[?])
+      companion: scalapb.GeneratedMessageCompanion[?],
+      override val messageClass: Class[?])
       extends ResolvedType[T] {
     override def parseFrom(bytes: ByteString): T = companion.parseFrom(bytes.newCodedInput()).asInstanceOf[T]
   }
@@ -164,15 +173,7 @@ import scalapb.options.Scalapb
     } else if (typeUrl.startsWith(GoogleTypeUrlPrefix)) {
       decodeMessage(scalaPbAny)
     } else if (typeUrl.startsWith(PekkoSerializationTypeUrlPrefix)) {
-      val idAndManifest =
-        typeUrl.substring(PekkoSerializationTypeUrlPrefix.length)
-      val i = idAndManifest.indexOf(PekkoTypeUrlManifestSeparator)
-      val (id, manifest) =
-        if (i == -1)
-          idAndManifest.toInt -> ""
-        else
-          idAndManifest.substring(0, i).toInt -> idAndManifest.substring(i + 1)
-
+      val (id, manifest) = serializerIdAndManifest(typeUrl)
       serialization.deserialize(scalaPbAny.value.toByteArray, id, manifest).get
     } else if (prefer == Prefer.Scala) {
       // when custom typeUrl
@@ -181,6 +182,48 @@ import scalapb.options.Scalapb
       // when custom typeUrl
       ScalaPbAny.toJavaProto(scalaPbAny)
     }
+  }
+
+  /**
+   * Converts to the serialized representation that Pekko serialization would give for the event returned by
+   * `deserialize`, without deserializing it.
+   *
+   * @return `None` if that representation isn't known without deserializing the event
+   */
+  def toSerializedEvent(scalaPbAny: ScalaPbAny): Option[SerializedEvent] = {
+    // see corresponding typeUrl cases in `deserialize`
+    val typeUrl = scalaPbAny.typeUrl
+    if (typeUrl == ProtoAnyTypeUrl) {
+      // the event is the wrapped Any
+      None
+    } else if (typeUrl.startsWith(GoogleTypeUrlPrefix)) {
+      for {
+        resolvedType <- resolveTypeUrl(typeUrl.substring(GoogleTypeUrlPrefix.length))
+        serializer <- Try(serialization.serializerFor(resolvedType.messageClass)).toOption
+        // it's not known what the bytes and the manifest of other serializers would be
+        if serializer.getClass == classOf[ProtobufSerializer]
+      } yield new SerializedEvent(
+        scalaPbAny.value.toByteArray, serializer.identifier, resolvedType.messageClass.getName)
+    } else if (typeUrl.startsWith(PekkoSerializationTypeUrlPrefix)) {
+      val (id, manifest) = serializerIdAndManifest(typeUrl)
+      // an event of an unknown serializer must not be stored, `deserialize` will fail for it
+      if (serialization.serializerByIdentity.contains(id))
+        Some(new SerializedEvent(scalaPbAny.value.toByteArray, id, manifest))
+      else
+        None
+    } else {
+      // when custom typeUrl the event is the Any
+      None
+    }
+  }
+
+  private def serializerIdAndManifest(typeUrl: String): (Int, String) = {
+    val idAndManifest = typeUrl.substring(PekkoSerializationTypeUrlPrefix.length)
+    val i = idAndManifest.indexOf(PekkoTypeUrlManifestSeparator)
+    if (i == -1)
+      idAndManifest.toInt -> ""
+    else
+      idAndManifest.substring(0, i).toInt -> idAndManifest.substring(i + 1)
   }
 
   private def strippedFileName(fileName: String) =
@@ -221,7 +264,7 @@ import scalapb.options.Scalapb
         .getMethod("parser")
         .invoke(null)
         .asInstanceOf[Parser[com.google.protobuf.Message]]
-      Some(new JavaPbResolvedType(parser))
+      Some(new JavaPbResolvedType(parser, clazz))
 
     } catch {
       case cnfe: ClassNotFoundException =>
@@ -287,7 +330,8 @@ import scalapb.options.Scalapb
         log.debug("Attempting to load scalapb.GeneratedMessageCompanion object {}", className)
         val companionObject =
           system.dynamicAccess.getObjectFor[scalapb.GeneratedMessageCompanion[scalapb.GeneratedMessage]](className).get
-        Some(new ScalaPbResolvedType(companionObject))
+        val messageClass = system.dynamicAccess.getClassFor[Any](className).get
+        Some(new ScalaPbResolvedType(companionObject, messageClass))
       } catch {
         case cnfe: ClassNotFoundException =>
           log.debug2("Failed to load class [{}] because: {}", className, cnfe.getMessage)
