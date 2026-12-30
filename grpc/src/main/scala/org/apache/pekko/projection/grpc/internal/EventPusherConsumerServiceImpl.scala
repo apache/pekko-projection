@@ -172,7 +172,10 @@ private[pekko] class EventPusherConsumerServiceImpl(
             ReplicaInfo(rs.selfReplicaId.id, rs.otherReplicas.toSeq.map(_.replicaId.id))))))
 
     // Without a transformation the event is only stored, and the journal can do that with the serialized event.
-    val deserializeEvents = transformation ne EventProducerPushDestination.Transformation.identity
+    // A replicated entity needs the deserialized event, because it's passed to the event handler.
+    val deserializeEvents =
+      destination.settings.replicationSettings.isDefined ||
+      (transformation ne EventProducerPushDestination.Transformation.identity)
 
     val acks = in
       .mapConcat(toEnvelope(_, deserializeEvents).toList)
