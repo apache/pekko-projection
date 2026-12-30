@@ -14,16 +14,20 @@
 package org.apache.pekko.projection.grpc.replication
 
 import org.apache.pekko
+import pekko.actor.testkit.typed.TestException
 import pekko.actor.testkit.typed.scaladsl.ActorTestKit
 import pekko.actor.typed.ActorSystem
 import pekko.actor.typed.Behavior
 import pekko.actor.typed.scaladsl.Behaviors
+import pekko.cluster.typed.Cluster
+import pekko.cluster.typed.Join
 import pekko.grpc.GrpcClientSettings
 import pekko.grpc.javadsl.{ MetadataBuilder => JMetadataBuilder }
 import pekko.japi.function.{ Function => JFunction }
 import pekko.persistence.query.NoOffset
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.typed.ReplicaId
+import pekko.projection.ProjectionId
 import pekko.projection.grpc.consumer.ConsumerFilter
 import pekko.projection.grpc.producer.EventProducerSettings
 import pekko.projection.grpc.replication.javadsl.{ Replica => JReplica }
@@ -229,6 +233,49 @@ class ReplicationSettingsSpec extends AnyWordSpec with Matchers {
           .withProducerFilter(filter)
           .asScala
           .replicatedEventOriginFilter shouldBe serviceSource.replicatedEventOriginFilter
+      } finally {
+        kit.shutdownTestKit()
+      }
+    }
+  }
+
+  "gRPC Replication" should {
+    "start the consumers when entity type and replica ids are not valid actor names" in {
+      val kit = ActorTestKit(
+        "replication-actor-names",
+        ConfigFactory.parseString("""
+          pekko.actor.provider = cluster
+          pekko.cluster.jmx.enabled = off
+          pekko.remote.artery.canonical.hostname = "127.0.0.1"
+          pekko.remote.artery.canonical.port = 0
+        """))
+      try {
+        implicit val system: ActorSystem[?] = kit.system
+        val cluster = Cluster(system)
+        cluster.manager ! Join(cluster.selfMember.address)
+
+        val startedProjections = kit.createTestProbe[ProjectionId]()
+        val projectionProvider: ReplicationProjectionProvider = (projectionId, _, _, _) => {
+          startedProjections.ref ! projectionId
+          throw new TestException("The projection is not run in this test")
+        }
+        val settings = ReplicationSettings[MyCommand](
+          "shopping cart/v1",
+          ReplicaId("eu/west 1"),
+          EventProducerSettings(system),
+          Set(
+            Replica(
+              ReplicaId("us/east 1"),
+              1,
+              GrpcClientSettings.connectToServiceAt("127.0.0.1", 1).withTls(false))),
+          1.second,
+          1,
+          projectionProvider)
+
+        Replication.grpcReplication[MyCommand, String, Unit](settings)(_ => Behaviors.empty[MyCommand])
+
+        // only the actor names are encoded, the offsets are stored with the original projection name
+        startedProjections.receiveMessage(20.seconds).name shouldBe "RES_shopping cart/v1_eu/west 1_us/east 1"
       } finally {
         kit.shutdownTestKit()
       }

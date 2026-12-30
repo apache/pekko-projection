@@ -508,6 +508,19 @@ class ProjectionBehaviorSpec extends ScalaTestWithActorTestKit("""
       testProbe1.expectMessage(StartObserved)
       testProbe2.expectNoMessage()
     }
+
+    "work with ProjectionManagement extension when the projection name is not a valid actor name" in {
+      val projectionId = ProjectionId("test projection/ext", "1")
+      val (testProbe, _, srcRef) = setupTestProjection(projectionId)
+
+      srcRef.get() ! 1
+      testProbe.expectMessage(StartObserved)
+      testProbe.expectMessage(Consumed(1, "1"))
+
+      ProjectionManagement(system).getOffset[Int](projectionId).futureValue shouldBe Some(1)
+      ProjectionManagement(system).updateOffset[Int](projectionId, 3).futureValue shouldBe Done
+      ProjectionManagement(system).getOffset[Int](projectionId).futureValue shouldBe Some(3)
+    }
   }
 
 }
