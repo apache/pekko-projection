@@ -121,7 +121,9 @@ Java
 
 The @ref:[`ShoppingCartHandler` is shown below](#handler).
 
-It is possible to dynamically scale the number of Projection instances as described in @extref:[Sharded Daemon Process documentation](pekko:typed/cluster-sharded-daemon-process.html#dynamic-scaling-of-number-of-workers).
+This starts 4 Projection instances. The slice ranges are calculated from the current number of instances, so the number
+of Projection instances can be changed at runtime by sending a `ChangeNumberOfProcesses` command to the `ActorRef` that
+`initWithContext` returns, as described in the @extref:[Sharded Daemon Process documentation](pekko:typed/cluster-sharded-daemon-process.html#dynamic-scaling-of-number-of-workers).
 
 There are alternative ways of running the `ProjectionBehavior` as described in @ref:[Running a Projection](running.md), but note that when using the R2DBC plugin as `SourceProvider` it is recommended to use `eventsBySlices` and not `eventsByTag`.
 
@@ -145,8 +147,10 @@ using 1024 slices and running 4 Projection instances the slice ranges would be 0
 Changing to 8 slice ranges means that the ranges would be 0-127, 128-255, 256-383, ..., 768-895, 896-1023.
 
 However, when changing the number of slices the projections with the old slice distribution must be
-stopped before starting new projections. That can be done with a full shutdown before deploying the
-new slice distribution or pause (stop) the projections with @ref:[the management API](management.md).
+stopped before starting new projections. The Sharded Daemon Process does that when the number of instances is changed at
+runtime, see @ref:[Running with Sharded Daemon Process](#running-with-sharded-daemon-process). Otherwise, it can be
+done with a full shutdown before deploying the new slice distribution, or by pausing (stopping) the projections with
+@ref:[the management API](management.md).
 
 When using `R2dbcProjection` together with the `EventSourcedProvider.eventsBySlices` the events will be delivered in
 sequence number order without duplicates.

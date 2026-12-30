@@ -18,7 +18,6 @@ import pekko.Done
 import pekko.actor.typed.ActorSystem
 import pekko.actor.typed.scaladsl.Behaviors
 import pekko.cluster.sharding.typed.scaladsl.EntityTypeKey
-import pekko.cluster.sharding.typed.scaladsl.ShardedDaemonProcess
 import pekko.persistence.query.Offset
 import pekko.projection.r2dbc.R2dbcProjectionSettings
 import docs.home.CborSerializable
@@ -113,6 +112,8 @@ object R2dbcProjectionDocExample {
 
   object IllustrateInit {
     // #initProjections
+    import pekko.cluster.sharding.typed.ShardedDaemonProcessSettings
+    import pekko.cluster.sharding.typed.scaladsl.ShardedDaemonProcess
     import pekko.persistence.query.typed.EventEnvelope
     import pekko.persistence.r2dbc.query.scaladsl.R2dbcReadJournal
     import pekko.projection.Projection
@@ -145,14 +146,16 @@ object R2dbcProjectionDocExample {
             handler = () => new ShoppingCartHandler)
       }
 
-      // Split the slices into 4 ranges
-      val numberOfSliceRanges: Int = 4
-      val sliceRanges = EventSourcedProvider.sliceRanges(system, R2dbcReadJournal.Identifier, numberOfSliceRanges)
-
-      ShardedDaemonProcess(system).init(
+      ShardedDaemonProcess(system).initWithContext[ProjectionBehavior.Command](
         name = "ShoppingCartProjection",
-        numberOfInstances = sliceRanges.size,
-        behaviorFactory = i => ProjectionBehavior(projection(sliceRanges(i))),
+        initialNumberOfInstances = 4,
+        behaviorFactory = { daemonContext =>
+          // Split the slices into as many ranges as the current number of instances
+          val sliceRanges =
+            EventSourcedProvider.sliceRanges(system, R2dbcReadJournal.Identifier, daemonContext.totalProcesses)
+          ProjectionBehavior(projection(sliceRanges(daemonContext.processNumber)))
+        },
+        settings = ShardedDaemonProcessSettings(system),
         stopMessage = ProjectionBehavior.Stop)
     }
     // #initProjections

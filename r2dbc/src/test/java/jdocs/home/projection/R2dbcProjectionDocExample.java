@@ -46,6 +46,7 @@ import java.util.concurrent.CompletionStage;
 // #handler
 
 // #initProjections
+import org.apache.pekko.cluster.sharding.typed.ShardedDaemonProcessSettings;
 import org.apache.pekko.cluster.sharding.typed.javadsl.ShardedDaemonProcess;
 import org.apache.pekko.projection.ProjectionBehavior;
 import org.apache.pekko.persistence.query.typed.EventEnvelope;
@@ -152,19 +153,21 @@ class R2dbcProjectionDocExample {
 
   // #initProjections
   void initProjections() {
-    // Split the slices into 4 ranges
-    int numberOfSliceRanges = 4;
-    List<Pair<Integer, Integer>> sliceRanges =
-        EventSourcedProvider.sliceRanges(
-            system, R2dbcReadJournal.Identifier(), numberOfSliceRanges);
-
     ShardedDaemonProcess.get(system)
-        .init(
+        .initWithContext(
             ProjectionBehavior.Command.class,
             "ShoppingCartProjection",
-            sliceRanges.size(),
-            i -> ProjectionBehavior.create(createProjection(sliceRanges.get(i))),
-            ProjectionBehavior.stopMessage());
+            4,
+            daemonContext -> {
+              // Split the slices into as many ranges as the current number of instances
+              List<Pair<Integer, Integer>> sliceRanges =
+                  EventSourcedProvider.sliceRanges(
+                      system, R2dbcReadJournal.Identifier(), daemonContext.totalProcesses());
+              return ProjectionBehavior.create(
+                  createProjection(sliceRanges.get(daemonContext.processNumber())));
+            },
+            ShardedDaemonProcessSettings.create(system),
+            Optional.of(ProjectionBehavior.stopMessage()));
   }
 
   Projection<EventEnvelope<ShoppingCart.Event>> createProjection(
