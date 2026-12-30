@@ -118,6 +118,12 @@ The Pekko HTTP server must be running with HTTP/2. This is the default since Pek
 This example includes an application specific `ShoppingCartService`, which is unrelated to Pekko Projections gRPC,
 but it illustrates how to combine the `EventProducer` service with other gRPC services.
 
+### Durable State as source of events
+
+Projections over gRPC require events, and are therefore typically used with `EventSourcedBehavior`.
+`DurableStateBehavior` can also be the source of the events, when it stores change events as described in
+@ref:[Changes from Durable State](durable-state.md#sourceprovider-for-eventsbyslices).
+
 ## Filters
 
 By default, events from all entities of the given entity type and slice range are emitted from the producer to the
