@@ -25,6 +25,8 @@ import scala.jdk.CollectionConverters._
 import scala.jdk.FutureConverters._
 import scala.jdk.OptionConverters._
 
+import com.google.protobuf.Descriptors
+
 import org.apache.pekko
 import pekko.actor.typed.ActorSystem
 import pekko.annotation.ApiMayChange
@@ -40,7 +42,7 @@ import pekko.projection.grpc.consumer.scaladsl
 import pekko.projection.grpc.internal.EventPusherConsumerServiceImpl
 import pekko.projection.grpc.internal.ProtoAnySerialization.Prefer
 import pekko.projection.grpc.internal.proto.EventConsumerServicePowerApiHandler
-import com.google.protobuf.Descriptors
+import pekko.projection.grpc.replication.scaladsl.ReplicationSettings
 
 /**
  * A passive consumer service for event producer push that can be bound as a gRPC endpoint accepting active producers
@@ -75,7 +77,8 @@ object EventProducerPushDestination {
       interceptor = Optional.empty(),
       filters = Collections.emptyList(),
       protobufDescriptors,
-      EventProducerPushDestinationSettings.create(system))
+      EventProducerPushDestinationSettings.create(system),
+      replicationSettings = None)
 
   /**
    * The gRPC route that can be included in a Pekko HTTP server.
@@ -104,6 +107,25 @@ object EventProducerPushDestination {
     }
   }
 
+  /**
+   * INTERNAL API
+   */
+  @InternalApi
+  private[pekko] def fromScala(scalaDestination: scaladsl.EventProducerPushDestination): EventProducerPushDestination =
+    new EventProducerPushDestination(
+      scalaDestination.journalPluginId.toJava,
+      scalaDestination.acceptedStreamId,
+      (originId, metadata) =>
+        Transformation.adapted(scalaDestination.transformationForOrigin(originId, metadata.asScala)),
+      scalaDestination.interceptor
+        .map[EventDestinationInterceptor](scalaInterceptor =>
+          (streamId, metadata) => scalaInterceptor.intercept(streamId, metadata.asScala).asJava)
+        .toJava,
+      scalaDestination.filters.asJava,
+      scalaDestination.protobufDescriptors.asJava,
+      scalaDestination.settings,
+      scalaDestination.replicationSettings)
+
 }
 
 /**
@@ -117,7 +139,10 @@ final class EventProducerPushDestination private (
     val interceptor: Optional[EventDestinationInterceptor],
     val filters: JList[FilterCriteria],
     val protobufDescriptors: JList[Descriptors.FileDescriptor],
-    val settings: EventProducerPushDestinationSettings) {
+    val settings: EventProducerPushDestinationSettings,
+    /** INTERNAL API */
+    @InternalApi
+    private[pekko] val replicationSettings: Option[ReplicationSettings[?]]) {
 
   def withInterceptor(interceptor: EventDestinationInterceptor): EventProducerPushDestination =
     copy(interceptor = Optional.of(interceptor))
@@ -166,7 +191,8 @@ final class EventProducerPushDestination private (
       interceptor,
       filters,
       protobufDescriptors,
-      settings)
+      settings,
+      replicationSettings)
 
   /**
    * INTERNAL API
@@ -181,5 +207,6 @@ final class EventProducerPushDestination private (
         (streamId, metadata) => javaInterceptor.intercept(streamId, new JavaMetadataImpl(metadata)).asScala),
       filters.asScala.toVector,
       protobufDescriptors.asScala.toVector,
-      settings)
+      settings,
+      replicationSettings)
 }

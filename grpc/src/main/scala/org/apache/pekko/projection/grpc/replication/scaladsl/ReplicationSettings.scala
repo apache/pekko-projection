@@ -13,6 +13,12 @@
 
 package org.apache.pekko.projection.grpc.replication.scaladsl
 
+import scala.collection.immutable
+import scala.concurrent.duration._
+import scala.jdk.CollectionConverters._
+import scala.jdk.DurationConverters._
+import scala.reflect.ClassTag
+
 import org.apache.pekko
 import pekko.actor.typed.ActorSystem
 import pekko.annotation.ApiMayChange
@@ -29,13 +35,8 @@ import pekko.projection.grpc.producer.EventProducerSettings
 import pekko.projection.grpc.producer.scaladsl.EventProducerInterceptor
 import pekko.projection.grpc.replication.internal.ReplicaImpl
 import pekko.projection.grpc.replication.scaladsl
-import com.typesafe.config.Config
 
-import scala.collection.immutable
-import scala.concurrent.duration.FiniteDuration
-import scala.jdk.CollectionConverters._
-import scala.jdk.DurationConverters._
-import scala.reflect.ClassTag
+import com.typesafe.config.Config
 
 @ApiMayChange
 object ReplicationSettings {
@@ -97,7 +98,12 @@ object ReplicationSettings {
       None,
       identity,
       producerFilter = _ => true,
-      initialConsumerFilter = Vector.empty)
+      initialConsumerFilter = Vector.empty,
+      acceptEdgeReplication = false,
+      // no system config to get defaults from, repeating config file defaults
+      edgeReplicationDeliveryRetries = 3,
+      edgeReplicationDeliveryMinBackoff = 250.millis,
+      edgeReplicationDeliveryMaxBackoff = 5.seconds)
   }
 
   /**
@@ -109,6 +115,7 @@ object ReplicationSettings {
       implicit system: ActorSystem[?],
       classTag: ClassTag[Command]): ReplicationSettings[Command] = {
     val config = system.settings.config.getConfig(entityTypeName)
+    val replicationConfig = system.settings.config.getConfig("pekko.projection.grpc.replication")
     val entityTypeKey = EntityTypeKey(entityTypeName)
 
     // Note: any changes here needs to be reflected in Java ReplicationSettings config loading
@@ -149,7 +156,13 @@ object ReplicationSettings {
       None,
       identity,
       producerFilter = _ => true,
-      initialConsumerFilter = Vector.empty)
+      initialConsumerFilter = Vector.empty,
+      acceptEdgeReplication = replicationConfig.getBoolean("accept-edge-replication"),
+      edgeReplicationDeliveryRetries = replicationConfig.getInt("edge-replication-delivery-retries"),
+      edgeReplicationDeliveryMinBackoff = replicationConfig.getDuration(
+        "edge-replication-delivery-min-backoff").toScala,
+      edgeReplicationDeliveryMaxBackoff = replicationConfig.getDuration(
+        "edge-replication-delivery-max-backoff").toScala)
   }
 
 }
@@ -170,7 +183,11 @@ final class ReplicationSettings[Command] private (
     val eventProducerInterceptor: Option[EventProducerInterceptor],
     val configureEntity: Entity[Command, ShardingEnvelope[Command]] => Entity[Command, ShardingEnvelope[Command]],
     val producerFilter: EventEnvelope[Any] => Boolean,
-    val initialConsumerFilter: immutable.Seq[ConsumerFilter.FilterCriteria]) {
+    val initialConsumerFilter: immutable.Seq[ConsumerFilter.FilterCriteria],
+    val acceptEdgeReplication: Boolean,
+    val edgeReplicationDeliveryRetries: Int,
+    val edgeReplicationDeliveryMinBackoff: FiniteDuration,
+    val edgeReplicationDeliveryMaxBackoff: FiniteDuration) {
 
   require(
     !otherReplicas.exists(_.replicaId == selfReplicaId),
@@ -212,7 +229,10 @@ final class ReplicationSettings[Command] private (
     copy(projectionProvider = projectionProvider)
 
   /**
-   * Add an interceptor to the gRPC event producer for example for authentication of incoming requests
+   * Add an interceptor to the gRPC event producer for example for authentication of incoming requests.
+   *
+   * When edge replication is accepted, with `withEdgeReplication`, the interceptor is also invoked for the
+   * incoming connections of the edge replicas that push events.
    */
   def withEventProducerInterceptor(interceptor: EventProducerInterceptor): ReplicationSettings[Command] =
     copy(producerInterceptor = Some(interceptor))
@@ -255,6 +275,38 @@ final class ReplicationSettings[Command] private (
       initialConsumerFilter: immutable.Seq[ConsumerFilter.FilterCriteria]): ReplicationSettings[Command] =
     copy(initialConsumerFilter = initialConsumerFilter)
 
+  /**
+   * Allow edge replicas to connect and replicate updates, default is to not allow.
+   *
+   * The interceptor of `withEventProducerInterceptor` is also invoked for the incoming connections of the edge
+   * replicas that push events, with the same stream id and the request metadata of the connection.
+   *
+   * @since 2.0.0
+   */
+  def withEdgeReplication(edgeReplicationAllowed: Boolean): ReplicationSettings[Command] =
+    copy(acceptEdgeReplication = edgeReplicationAllowed)
+
+  /**
+   * Replicated Event Sourcing from the edge sends each event over sharding. If that delivery fails or times out,
+   * it is retried this number of times.
+   *
+   * @since 2.0.0
+   */
+  def withEdgeReplicationDeliveryRetries(retries: Int): ReplicationSettings[Command] =
+    copy(edgeReplicationDeliveryRetries = retries)
+
+  /**
+   * @since 2.0.0
+   */
+  def withEdgeReplicationDeliveryMinBackoff(minBackoff: FiniteDuration): ReplicationSettings[Command] =
+    copy(edgeReplicationDeliveryMinBackoff = minBackoff)
+
+  /**
+   * @since 2.0.0
+   */
+  def withEdgeReplicationDeliveryMaxBackoff(maxBackoff: FiniteDuration): ReplicationSettings[Command] =
+    copy(edgeReplicationDeliveryMaxBackoff = maxBackoff)
+
   private def copy(
       selfReplicaId: ReplicaId = selfReplicaId,
       entityTypeKey: EntityTypeKey[Command] = entityTypeKey,
@@ -268,7 +320,11 @@ final class ReplicationSettings[Command] private (
       configureEntity: Entity[Command, ShardingEnvelope[Command]] => Entity[Command, ShardingEnvelope[Command]] =
         configureEntity,
       producerFilter: EventEnvelope[Any] => Boolean = producerFilter,
-      initialConsumerFilter: immutable.Seq[ConsumerFilter.FilterCriteria] = initialConsumerFilter) =
+      initialConsumerFilter: immutable.Seq[ConsumerFilter.FilterCriteria] = initialConsumerFilter,
+      acceptEdgeReplication: Boolean = acceptEdgeReplication,
+      edgeReplicationDeliveryRetries: Int = edgeReplicationDeliveryRetries,
+      edgeReplicationDeliveryMinBackoff: FiniteDuration = edgeReplicationDeliveryMinBackoff,
+      edgeReplicationDeliveryMaxBackoff: FiniteDuration = edgeReplicationDeliveryMaxBackoff) =
     new ReplicationSettings[Command](
       selfReplicaId,
       entityTypeKey,
@@ -281,7 +337,11 @@ final class ReplicationSettings[Command] private (
       producerInterceptor,
       configureEntity,
       producerFilter,
-      initialConsumerFilter)
+      initialConsumerFilter,
+      acceptEdgeReplication,
+      edgeReplicationDeliveryRetries,
+      edgeReplicationDeliveryMinBackoff,
+      edgeReplicationDeliveryMaxBackoff)
 
   override def toString = s"ReplicationSettings($selfReplicaId, $entityTypeKey, $streamId, $otherReplicas)"
 

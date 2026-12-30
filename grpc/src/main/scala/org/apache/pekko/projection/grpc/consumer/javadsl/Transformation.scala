@@ -24,6 +24,7 @@ import scala.reflect.ClassTag
 import org.apache.pekko
 import pekko.actor.typed.ActorSystem
 import pekko.annotation.ApiMayChange
+import pekko.annotation.InternalApi
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.projection.grpc.consumer.scaladsl
 
@@ -39,6 +40,13 @@ object Transformation {
    */
   val identity: Transformation =
     new Transformation(scaladsl.EventProducerPushDestination.Transformation.identity)
+
+  /**
+   * INTERNAL API
+   */
+  @InternalApi
+  private[pekko] def adapted(delegate: scaladsl.EventProducerPushDestination.Transformation): Transformation =
+    new Transformation(delegate)
 }
 
 /**

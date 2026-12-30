@@ -28,7 +28,10 @@ import pekko.actor.testkit.typed.scaladsl.LogCapturing
 import pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import pekko.grpc.GrpcClientSettings
 import pekko.persistence.query.TimestampOffset
+import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.typed.ReplicaId
+import pekko.persistence.typed.internal.ReplicatedEventMetadata
+import pekko.persistence.typed.internal.VersionVector
 import pekko.projection.ProjectionContext
 import pekko.projection.grpc.internal.proto.ConsumeEventIn
 import pekko.projection.grpc.internal.proto.ConsumeEventOut
@@ -37,6 +40,7 @@ import pekko.projection.grpc.internal.proto.ConsumerEventStart
 import pekko.projection.grpc.internal.proto.Event
 import pekko.projection.grpc.internal.proto.FilteredEvent
 import pekko.projection.grpc.internal.proto.KeepAlive
+import pekko.projection.grpc.internal.proto.ReplicaInfo
 import pekko.projection.grpc.producer.EventProducerSettings
 import pekko.projection.grpc.producer.javadsl.{ EventProducerPush => JavaEventProducerPush }
 import pekko.projection.grpc.producer.javadsl.{ EventProducerSource => JavaEventProducerSource }
@@ -51,6 +55,7 @@ import pekko.stream.testkit.TestPublisher
 import pekko.stream.testkit.TestSubscriber
 import pekko.stream.testkit.scaladsl.TestSink
 import pekko.stream.testkit.scaladsl.TestSource
+
 import org.scalatest.wordspec.AnyWordSpecLike
 
 class EventPusherStageSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with LogCapturing {
@@ -72,6 +77,20 @@ class EventPusherStageSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
 
   private def context(seqNr: Long): ProjectionContext =
     ProjectionContextImpl(TimestampOffset(Instant.EPOCH, Map(pid -> seqNr)), seqNr, null)
+
+  private def replicatedEnvelope(originReplica: String): EventEnvelope[String] =
+    new EventEnvelope[String](
+      TimestampOffset(Instant.EPOCH, Map(pid -> 1L)),
+      pid,
+      1L,
+      Some("event"),
+      0L,
+      Some(new ReplicatedEventMetadata(ReplicaId(originReplica), 1L, VersionVector.empty, concurrent = false)),
+      "TestEntity",
+      0,
+      filtered = false,
+      source = "",
+      tags = Set.empty)
 
   private class Setup {
     val start: Promise[ConsumerEventStart] = Promise()
@@ -222,23 +241,58 @@ class EventPusherStageSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
       javaError.getMessage should include("Stream [stream] uses starting from snapshots")
     }
 
-    "reject a source for Replicated Event Sourcing" in {
+    "accept a source for Replicated Event Sourcing" in {
       val source =
         EventProducerSource("TestEntity", "stream", Transformation.identity, EventProducerSettings(system))
-          .withReplicatedEventOriginFilter(new EventOriginFilter(ReplicaId("replica1")))
+          .withReplicatedEventOriginFilter(new EventOriginFilter(ReplicaId("edge")))
       val clientSettings = GrpcClientSettings.connectToServiceAt("127.0.0.1", 0).withTls(false)
 
-      val scalaError = intercept[IllegalArgumentException] {
-        EventProducerPush[String]("origin", source, clientSettings).handler()
-      }
-      scalaError.getMessage should include("Stream [stream] is for Replicated Event Sourcing")
+      // edge replication pushes the events of a replicated entity
+      EventProducerPush[String]("origin", source, clientSettings).handler()
+      JavaEventProducerPush
+        .create[String]("origin", JavaEventProducerSource.fromScala(source), clientSettings)
+        .handler(system)
+    }
 
-      val javaError = intercept[IllegalArgumentException] {
-        JavaEventProducerPush
-          .create[String]("origin", JavaEventProducerSource.fromScala(source), clientSettings)
-          .handler(system)
-      }
-      javaError.getMessage should include("Stream [stream] is for Replicated Event Sourcing")
+    "not push replicated events that the consumer replica has or gets from another replica" in {
+      val source =
+        EventProducerSource("TestEntity", "stream", Transformation.identity, EventProducerSettings(system))
+          .withReplicatedEventOriginFilter(new EventOriginFilter(ReplicaId("edge")))
+      // the cloud replica that accepts the pushed events is also connected to cloud2
+      val filter = EventPusher.replicatedEventOriginFilter(
+        source,
+        ConsumerEventStart(replicaInfo = Some(ReplicaInfo("cloud1", Seq("cloud2")))))
+
+      // events of the edge replica itself
+      filter(replicatedEnvelope("edge")) shouldBe true
+      // received from cloud1, not pushed back
+      filter(replicatedEnvelope("cloud1")) shouldBe false
+      // received via cloud1, which gets them directly from cloud2
+      filter(replicatedEnvelope("cloud2")) shouldBe false
+      // from a replica that cloud1 is not connected to
+      filter(replicatedEnvelope("edge2")) shouldBe true
+
+      // all events when it is not for Replicated Event Sourcing
+      val plainSource =
+        EventProducerSource("TestEntity", "stream", Transformation.identity, EventProducerSettings(system))
+      EventPusher.replicatedEventOriginFilter(plainSource, ConsumerEventStart())(replicatedEnvelope("cloud1")) shouldBe
+      true
+    }
+
+    "fail when only one side is for Replicated Event Sourcing" in {
+      val plainSource =
+        EventProducerSource("TestEntity", "stream", Transformation.identity, EventProducerSettings(system))
+      val replicatedSource = plainSource.withReplicatedEventOriginFilter(new EventOriginFilter(ReplicaId("edge")))
+
+      intercept[IllegalArgumentException] {
+        EventPusher.replicatedEventOriginFilter(replicatedSource, ConsumerEventStart())
+      }.getMessage should include("Stream [stream] is for Replicated Event Sourcing")
+
+      intercept[IllegalArgumentException] {
+        EventPusher.replicatedEventOriginFilter(
+          plainSource,
+          ConsumerEventStart(replicaInfo = Some(ReplicaInfo("cloud1", Nil))))
+      }.getMessage should include("Stream [stream] is not for Replicated Event Sourcing")
     }
   }
 }

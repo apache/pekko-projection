@@ -16,6 +16,8 @@ package org.apache.pekko.projection.grpc.internal
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 
+import io.grpc.Status
+
 import org.apache.pekko
 import pekko.Done
 import pekko.NotUsed
@@ -24,13 +26,20 @@ import pekko.actor.typed.ActorSystem
 import pekko.actor.typed.scaladsl.AskPattern._
 import pekko.actor.typed.scaladsl.LoggerOps
 import pekko.annotation.InternalApi
+import pekko.cluster.sharding.typed.scaladsl.ClusterSharding
+import pekko.cluster.sharding.typed.scaladsl.EntityRef
 import pekko.grpc.GrpcServiceException
 import pekko.grpc.scaladsl.Metadata
 import pekko.persistence.FilteredPayload
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.typed.PersistenceId
+import pekko.persistence.typed.PublishedEvent
+import pekko.persistence.typed.ReplicationId
 import pekko.persistence.typed.internal.EventWriter
 import pekko.persistence.typed.internal.EventWriterExtension
+import pekko.persistence.typed.internal.PublishedEventImpl
+import pekko.persistence.typed.internal.ReplicatedEventMetadata
+import pekko.persistence.typed.internal.ReplicatedPublishedEventMetaData
 import pekko.projection.grpc.consumer.scaladsl.EventProducerPushDestination
 import pekko.projection.grpc.internal.proto.ConsumeEventIn
 import pekko.projection.grpc.internal.proto.ConsumeEventOut
@@ -38,10 +47,13 @@ import pekko.projection.grpc.internal.proto.ConsumerEventAck
 import pekko.projection.grpc.internal.proto.ConsumerEventInit
 import pekko.projection.grpc.internal.proto.ConsumerEventStart
 import pekko.projection.grpc.internal.proto.EventConsumerServicePowerApi
+import pekko.projection.grpc.internal.proto.ReplicaInfo
+import pekko.projection.grpc.replication.scaladsl.ReplicationSettings
 import pekko.stream.ActorAttributes
 import pekko.stream.Supervision
 import pekko.stream.scaladsl.Source
-import io.grpc.Status
+import pekko.util.Timeout
+
 import org.slf4j.LoggerFactory
 
 /**
@@ -55,16 +67,20 @@ private[pekko] object EventPusherConsumerServiceImpl {
   // to pekko-persistence-r2dbc here
   private val SourceSnapshot = "SN"
 
+  /**
+   * @param store stores the event in the journal, or for Replicated Event Sourcing sends it to the entity
+   */
   private final case class Destination(
       settings: EventProducerPushDestination,
-      eventWriter: ActorRef[EventWriter.Command])
+      store: (ConsumerEventInit, EventEnvelope[Any]) => Future[Any])
 }
 
 /**
  * INTERNAL API
  *
  * gRPC push protocol service for the consuming side. Events are stored with the `EventWriter`, and acknowledged
- * when they have been stored.
+ * when they have been stored. Events of a destination for Replicated Event Sourcing are instead sent to the
+ * replicated entities, and acknowledged when the entity has replied.
  */
 @InternalApi
 private[pekko] class EventPusherConsumerServiceImpl(
@@ -84,13 +100,27 @@ private[pekko] class EventPusherConsumerServiceImpl(
   private val protoAnySerialization =
     new ProtoAnySerialization(system, destinations.flatMap(_.protobufDescriptors).toVector, preferProtobuf)
 
+  // only needed, and only available in a cluster, when there is a destination for Replicated Event Sourcing
+  private lazy val sharding = ClusterSharding(system)
+
   private val destinationPerStreamId: Map[String, Destination] =
     destinations.iterator.map { d =>
-      d.acceptedStreamId -> Destination(d, EventWriterExtension(system).writerForJournal(d.journalPluginId))
+      val store: (ConsumerEventInit, EventEnvelope[Any]) => Future[Any] = d.replicationSettings match {
+        case Some(replicationSettings) =>
+          sendToReplicatedEntity(replicationSettings, _, _)
+        case None =>
+          val eventWriter = EventWriterExtension(system).writerForJournal(d.journalPluginId)
+          storeInJournal(d, eventWriter, _, _)
+      }
+      d.acceptedStreamId -> Destination(d, store)
     }.toMap
 
-  log.info("Event push consumer service created, accepting stream ids [{}]",
-    destinationPerStreamId.keysIterator.mkString(", "))
+  log.info(
+    "Event push consumer service created, accepting stream ids [{}]",
+    destinationPerStreamId.valuesIterator
+      .map(d =>
+        d.settings.acceptedStreamId + (if (d.settings.replicationSettings.isDefined) " (replicated entity)" else ""))
+      .mkString(", "))
 
   override def consumeEvent(in: Source[ConsumeEventIn, NotUsed], metadata: Metadata): Source[ConsumeEventOut, NotUsed] =
     in.prefixAndTail(1).flatMapConcat {
@@ -135,10 +165,17 @@ private[pekko] class EventPusherConsumerServiceImpl(
 
     val start = ConsumeEventOut(
       ConsumeEventOut.Message.Start(
-        ConsumerEventStart(ProtobufProtocolConversions.toProtoFilterCriteria(destination.settings.filters))))
+        ConsumerEventStart(
+          ProtobufProtocolConversions.toProtoFilterCriteria(destination.settings.filters),
+          // the producer needs it for the origin filter, to not push events that this replica already has
+          destination.settings.replicationSettings.map(rs =>
+            ReplicaInfo(rs.selfReplicaId.id, rs.otherReplicas.toSeq.map(_.replicaId.id))))))
 
     // Without a transformation the event is only stored, and the journal can do that with the serialized event.
-    val deserializeEvents = transformation ne EventProducerPushDestination.Transformation.identity
+    // A replicated entity needs the deserialized event, because it's passed to the event handler.
+    val deserializeEvents =
+      destination.settings.replicationSettings.isDefined ||
+      (transformation ne EventProducerPushDestination.Transformation.identity)
 
     val acks = in
       .mapConcat(toEnvelope(_, deserializeEvents).toList)
@@ -150,7 +187,7 @@ private[pekko] class EventPusherConsumerServiceImpl(
       // One at a time for each persistence id, and emitted in the same order as received.
       .mapAsyncPartitioned(destination.settings.settings.parallelism)(_._1.persistenceId) {
         case ((envelope, ack), _) =>
-          store(init, destination, envelope).map(_ => ack)(ExecutionContext.parasitic)
+          destination.store(init, envelope).map(_ => ack)(ExecutionContext.parasitic)
       }
       // Resuming would drop an event that was not stored, and following events would be acknowledged.
       .withAttributes(ActorAttributes.supervisionStrategy(Supervision.stoppingDecider))
@@ -180,9 +217,10 @@ private[pekko] class EventPusherConsumerServiceImpl(
           Status.INVALID_ARGUMENT.withDescription(s"Unexpected message [${other.getClass.getSimpleName}]"))
     }
 
-  private def store(
+  private def storeInJournal(
+      destination: EventProducerPushDestination,
+      eventWriter: ActorRef[EventWriter.Command],
       init: ConsumerEventInit,
-      destination: Destination,
       envelope: EventEnvelope[Any]): Future[EventWriter.WriteAck] = {
     log.traceN(
       "Storing {}event persistenceId [{}] with seqNr [{}] from [{}]",
@@ -191,7 +229,7 @@ private[pekko] class EventPusherConsumerServiceImpl(
       envelope.sequenceNr,
       init.originId)
 
-    val result = destination.eventWriter.askWithStatus[EventWriter.WriteAck](replyTo =>
+    val result = eventWriter.askWithStatus[EventWriter.WriteAck](replyTo =>
       EventWriter.Write(
         persistenceId = envelope.persistenceId,
         sequenceNumber = envelope.sequenceNr,
@@ -200,7 +238,7 @@ private[pekko] class EventPusherConsumerServiceImpl(
         fillSequenceNumberGaps = init.fillSequenceNumberGaps,
         metadata = envelope.eventMetadata,
         tags = envelope.tags,
-        replyTo = replyTo))(destination.settings.settings.journalWriteTimeout, system.scheduler)
+        replyTo = replyTo))(destination.settings.journalWriteTimeout, system.scheduler)
 
     result.failed.foreach { ex =>
       log.warn(
@@ -210,4 +248,77 @@ private[pekko] class EventPusherConsumerServiceImpl(
     }
     result
   }
+
+  /**
+   * Replicated Event Sourcing from the edge: the event is sent to the entity in this replica, in the same way as the
+   * events that this replica consumes from other replicas.
+   */
+  private def sendToReplicatedEntity(
+      replicationSettings: ReplicationSettings[?],
+      init: ConsumerEventInit,
+      envelope: EventEnvelope[Any]): Future[Any] =
+    if (envelope.filtered) {
+      log.trace2(
+        "Ignoring filtered event persistenceId [{}] with seqNr [{}]",
+        envelope.persistenceId,
+        envelope.sequenceNr)
+      Future.successful(Done)
+    } else {
+      envelope.eventMetadata match {
+        case Some(replicatedEventMetadata: ReplicatedEventMetadata) =>
+          if (init.fillSequenceNumberGaps)
+            throw new GrpcServiceException(
+              Status.INVALID_ARGUMENT.withDescription(
+                "fillSequenceNumberGaps can't be used for Replicated Event Sourcing, " +
+                s"stream id [${init.streamId}] from [${init.originId}]"))
+
+          val replicationId = ReplicationId.fromString(envelope.persistenceId)
+          val destinationReplicaId = replicationId.withReplica(replicationSettings.selfReplicaId)
+          val entityRef = sharding
+            .entityRefFor(replicationSettings.entityTypeKey, destinationReplicaId.entityId)
+            .asInstanceOf[EntityRef[PublishedEvent]]
+          implicit val timeout: Timeout = replicationSettings.entityEventReplicationTimeout
+          val ask = { () =>
+            log.trace2(
+              "Passing event persistenceId [{}] with seqNr [{}] to replicated entity",
+              envelope.persistenceId,
+              envelope.sequenceNr)
+            entityRef.ask[Done](replyTo =>
+              PublishedEventImpl(
+                replicationId.persistenceId,
+                replicatedEventMetadata.originSequenceNr,
+                envelope.event,
+                envelope.timestamp,
+                Some(
+                  new ReplicatedPublishedEventMetaData(
+                    replicatedEventMetadata.originReplica,
+                    replicatedEventMetadata.version)),
+                Some(replyTo)))
+          }
+
+          // try a few times before the stream is failed, which makes the producer reconnect
+          val result = pekko.pattern.retry(
+            ask,
+            replicationSettings.edgeReplicationDeliveryRetries,
+            replicationSettings.edgeReplicationDeliveryMinBackoff,
+            replicationSettings.edgeReplicationDeliveryMaxBackoff,
+            0.2d)(ec, system.classicSystem.scheduler)
+
+          result.failed.foreach { ex =>
+            log.warn(
+              s"Failing replication stream from [${init.originId}] for stream id [${init.streamId}], could not " +
+              s"deliver event of persistenceId [${envelope.persistenceId}] with seqNr [${envelope.sequenceNr}], " +
+              s"originating from replica [${replicatedEventMetadata.originReplica.id}]",
+              ex)
+          }
+          result
+
+        case unexpected =>
+          throw new GrpcServiceException(
+            Status.INVALID_ARGUMENT.withDescription(
+              s"Unexpected event metadata [${unexpected.map(_.getClass.getName).getOrElse("none")}] for " +
+              s"persistenceId [${envelope.persistenceId}] with seqNr [${envelope.sequenceNr}], " +
+              "is the producer really a Replicated Event Sourced entity?"))
+      }
+    }
 }

@@ -16,9 +16,12 @@ package org.apache.pekko.projection.grpc.consumer.scaladsl
 import scala.concurrent.Future
 import scala.reflect.ClassTag
 
+import com.google.protobuf.Descriptors
+
 import org.apache.pekko
 import pekko.actor.typed.ActorSystem
 import pekko.annotation.ApiMayChange
+import pekko.annotation.InternalApi
 import pekko.grpc.scaladsl.Metadata
 import pekko.http.scaladsl.model.HttpRequest
 import pekko.http.scaladsl.model.HttpResponse
@@ -30,7 +33,7 @@ import pekko.projection.grpc.consumer.EventProducerPushDestinationSettings
 import pekko.projection.grpc.internal.EventPusherConsumerServiceImpl
 import pekko.projection.grpc.internal.ProtoAnySerialization.Prefer
 import pekko.projection.grpc.internal.proto.EventConsumerServicePowerApiHandler
-import com.google.protobuf.Descriptors
+import pekko.projection.grpc.replication.scaladsl.ReplicationSettings
 
 /**
  * A passive consumer service for event producer push that can be bound as a gRPC endpoint accepting active producers
@@ -63,7 +66,8 @@ object EventProducerPushDestination {
       interceptor = None,
       filters = Nil,
       protobufDescriptors,
-      EventProducerPushDestinationSettings(system))
+      EventProducerPushDestinationSettings(system),
+      replicationSettings = None)
 
   @ApiMayChange
   object Transformation {
@@ -191,7 +195,10 @@ final class EventProducerPushDestination private[pekko] (
     val interceptor: Option[EventDestinationInterceptor],
     val filters: Seq[FilterCriteria],
     val protobufDescriptors: Seq[Descriptors.FileDescriptor],
-    val settings: EventProducerPushDestinationSettings) {
+    val settings: EventProducerPushDestinationSettings,
+    /** INTERNAL API */
+    @InternalApi
+    private[pekko] val replicationSettings: Option[ReplicationSettings[?]]) {
   import EventProducerPushDestination._
 
   require(acceptedStreamId.nonEmpty, "Stream id must not be empty")
@@ -230,12 +237,21 @@ final class EventProducerPushDestination private[pekko] (
   def withConsumerFilters(filters: Seq[FilterCriteria]): EventProducerPushDestination =
     copy(filters = filters)
 
+  /**
+   * INTERNAL API: The events are for a Replicated Event Sourced entity, and are sent to the entities instead of
+   * being stored in the journal.
+   */
+  @InternalApi
+  private[pekko] def withEdgeReplication(replicationSettings: ReplicationSettings[?]): EventProducerPushDestination =
+    copy(replicationSettings = Some(replicationSettings))
+
   private def copy(
       journalPluginId: Option[String] = journalPluginId,
       transformationForOrigin: (String, Metadata) => Transformation = transformationForOrigin,
       interceptor: Option[EventDestinationInterceptor] = interceptor,
       filters: Seq[FilterCriteria] = filters,
-      settings: EventProducerPushDestinationSettings = settings): EventProducerPushDestination =
+      settings: EventProducerPushDestinationSettings = settings,
+      replicationSettings: Option[ReplicationSettings[?]] = replicationSettings): EventProducerPushDestination =
     new EventProducerPushDestination(
       journalPluginId,
       acceptedStreamId,
@@ -243,5 +259,6 @@ final class EventProducerPushDestination private[pekko] (
       interceptor,
       filters,
       protobufDescriptors,
-      settings)
+      settings,
+      replicationSettings)
 }

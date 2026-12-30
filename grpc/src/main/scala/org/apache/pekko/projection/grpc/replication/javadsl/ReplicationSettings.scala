@@ -13,6 +13,17 @@
 
 package org.apache.pekko.projection.grpc.replication.javadsl
 
+import java.time.Duration
+import java.util.Collections
+import java.util.Optional
+import java.util.function.Predicate
+import java.util.{ List => JList }
+import java.util.{ Set => JSet }
+
+import scala.jdk.CollectionConverters._
+import scala.jdk.DurationConverters._
+import scala.jdk.OptionConverters._
+
 import org.apache.pekko
 import pekko.actor.typed.ActorSystem
 import pekko.annotation.ApiMayChange
@@ -28,20 +39,12 @@ import pekko.projection.grpc.consumer.ConsumerFilter
 import pekko.projection.grpc.internal.TopicFilter
 import pekko.projection.grpc.producer.EventProducerSettings
 import pekko.projection.grpc.producer.javadsl.EventProducerInterceptor
+import pekko.projection.grpc.producer.javadsl.EventProducerInterceptorAdapter
 import pekko.projection.grpc.replication.internal.ReplicaImpl
 import pekko.projection.grpc.replication.internal.ReplicationProjectionProviderAdapter
 import pekko.projection.grpc.replication.scaladsl.{ ReplicationSettings => SReplicationSettings }
+
 import com.typesafe.config.Config
-
-import java.time.Duration
-import java.util.Collections
-import java.util.Optional
-import java.util.function.Predicate
-import java.util.{ List => JList }
-import java.util.{ Set => JSet }
-
-import scala.jdk.DurationConverters._
-import scala.jdk.CollectionConverters._
 
 object ReplicationSettings {
 
@@ -86,7 +89,12 @@ object ReplicationSettings {
       Optional.empty(),
       identity,
       producerFilter = _ => true,
-      initialConsumerFilter = Collections.emptyList())
+      initialConsumerFilter = Collections.emptyList(),
+      acceptEdgeReplication = false,
+      // no system config to get defaults from, repeating config file defaults
+      edgeReplicationDeliveryRetries = 3,
+      edgeReplicationDeliveryMinBackoff = Duration.ofMillis(250),
+      edgeReplicationDeliveryMaxBackoff = Duration.ofSeconds(5))
   }
 
   /**
@@ -100,6 +108,7 @@ object ReplicationSettings {
       replicationProjectionProvider: ReplicationProjectionProvider,
       system: ActorSystem[?]): ReplicationSettings[Command] = {
     val config = system.settings.config.getConfig(entityTypeName)
+    val replicationConfig = system.settings.config.getConfig("pekko.projection.grpc.replication")
     val selfReplicaId = ReplicaId(config.getString("self-replica-id"))
     val grpcClientFallBack = system.settings.config.getConfig("""pekko.grpc.client."*"""")
     val allReplicas: Set[Replica] = config
@@ -138,7 +147,11 @@ object ReplicationSettings {
       Optional.empty(),
       identity,
       producerFilter = _ => true,
-      initialConsumerFilter = Collections.emptyList())
+      initialConsumerFilter = Collections.emptyList(),
+      acceptEdgeReplication = replicationConfig.getBoolean("accept-edge-replication"),
+      edgeReplicationDeliveryRetries = replicationConfig.getInt("edge-replication-delivery-retries"),
+      edgeReplicationDeliveryMinBackoff = replicationConfig.getDuration("edge-replication-delivery-min-backoff"),
+      edgeReplicationDeliveryMaxBackoff = replicationConfig.getDuration("edge-replication-delivery-max-backoff"))
   }
 }
 
@@ -161,7 +174,11 @@ final class ReplicationSettings[Command] private (
       Entity[Command, ShardingEnvelope[Command]],
       Entity[Command, ShardingEnvelope[Command]]],
     val producerFilter: Predicate[EventEnvelope[Any]],
-    val initialConsumerFilter: JList[ConsumerFilter.FilterCriteria]) {
+    val initialConsumerFilter: JList[ConsumerFilter.FilterCriteria],
+    val acceptEdgeReplication: Boolean,
+    val edgeReplicationDeliveryRetries: Int,
+    val edgeReplicationDeliveryMinBackoff: Duration,
+    val edgeReplicationDeliveryMaxBackoff: Duration) {
 
   def withSelfReplicaId(selfReplicaId: ReplicaId): ReplicationSettings[Command] =
     copy(selfReplicaId = selfReplicaId)
@@ -195,7 +212,10 @@ final class ReplicationSettings[Command] private (
     copy(projectionProvider = projectionProvider)
 
   /**
-   * Add an interceptor to the gRPC event producer for example for authentication of incoming requests
+   * Add an interceptor to the gRPC event producer for example for authentication of incoming requests.
+   *
+   * When edge replication is accepted, with `withEdgeReplication`, the interceptor is also invoked for the
+   * incoming connections of the edge replicas that push events.
    */
   def withEventProducerInterceptor(interceptor: EventProducerInterceptor): ReplicationSettings[Command] =
     copy(eventProducerInterceptor = Optional.of(interceptor))
@@ -241,6 +261,38 @@ final class ReplicationSettings[Command] private (
       initialConsumerFilter: JList[? <: ConsumerFilter.FilterCriteria]): ReplicationSettings[Command] =
     copy(initialConsumerFilter = JList.copyOf[ConsumerFilter.FilterCriteria](initialConsumerFilter))
 
+  /**
+   * Allow edge replicas to connect and replicate updates, default is to not allow.
+   *
+   * The interceptor of `withEventProducerInterceptor` is also invoked for the incoming connections of the edge
+   * replicas that push events, with the same stream id and the request metadata of the connection.
+   *
+   * @since 2.0.0
+   */
+  def withEdgeReplication(edgeReplicationAllowed: Boolean): ReplicationSettings[Command] =
+    copy(acceptEdgeReplication = edgeReplicationAllowed)
+
+  /**
+   * Replicated Event Sourcing from the edge sends each event over sharding. If that delivery fails or times out,
+   * it is retried this number of times.
+   *
+   * @since 2.0.0
+   */
+  def withEdgeReplicationDeliveryRetries(retries: Int): ReplicationSettings[Command] =
+    copy(edgeReplicationDeliveryRetries = retries)
+
+  /**
+   * @since 2.0.0
+   */
+  def withEdgeReplicationDeliveryMinBackoff(minBackoff: Duration): ReplicationSettings[Command] =
+    copy(edgeReplicationDeliveryMinBackoff = minBackoff)
+
+  /**
+   * @since 2.0.0
+   */
+  def withEdgeReplicationDeliveryMaxBackoff(maxBackoff: Duration): ReplicationSettings[Command] =
+    copy(edgeReplicationDeliveryMaxBackoff = maxBackoff)
+
   private def copy(
       selfReplicaId: ReplicaId = selfReplicaId,
       entityTypeKey: EntityTypeKey[Command] = entityTypeKey,
@@ -255,7 +307,11 @@ final class ReplicationSettings[Command] private (
         Entity[Command, ShardingEnvelope[Command]],
         Entity[Command, ShardingEnvelope[Command]]] = configureEntity,
       producerFilter: Predicate[EventEnvelope[Any]] = producerFilter,
-      initialConsumerFilter: JList[ConsumerFilter.FilterCriteria] = initialConsumerFilter)
+      initialConsumerFilter: JList[ConsumerFilter.FilterCriteria] = initialConsumerFilter,
+      acceptEdgeReplication: Boolean = acceptEdgeReplication,
+      edgeReplicationDeliveryRetries: Int = edgeReplicationDeliveryRetries,
+      edgeReplicationDeliveryMinBackoff: Duration = edgeReplicationDeliveryMinBackoff,
+      edgeReplicationDeliveryMaxBackoff: Duration = edgeReplicationDeliveryMaxBackoff)
       : ReplicationSettings[Command] =
     new ReplicationSettings[Command](
       selfReplicaId,
@@ -269,7 +325,11 @@ final class ReplicationSettings[Command] private (
       eventProducerInterceptor,
       configureEntity,
       producerFilter,
-      initialConsumerFilter)
+      initialConsumerFilter,
+      acceptEdgeReplication,
+      edgeReplicationDeliveryRetries,
+      edgeReplicationDeliveryMinBackoff,
+      edgeReplicationDeliveryMaxBackoff)
 
   override def toString =
     s"ReplicationSettings($selfReplicaId, $entityTypeKey, $streamId, ${otherReplicas.asScala.mkString(", ")})"
@@ -278,8 +338,8 @@ final class ReplicationSettings[Command] private (
    * INTERNAL API
    */
   @InternalApi
-  private[pekko] def toScala: SReplicationSettings[Command] =
-    SReplicationSettings[Command](
+  private[pekko] def toScala: SReplicationSettings[Command] = {
+    val scalaSettings = SReplicationSettings[Command](
       entityTypeKey = entityTypeKey.asScala,
       selfReplicaId = selfReplicaId,
       eventProducerSettings = eventProducerSettings,
@@ -289,5 +349,14 @@ final class ReplicationSettings[Command] private (
       replicationProjectionProvider = ReplicationProjectionProviderAdapter.toScala(replicationProjectionProvider))
       .withProducerFilter[Any](producerFilter.test)
       .withInitialConsumerFilter(initialConsumerFilter.asScala.toVector)
+      .withEdgeReplication(acceptEdgeReplication)
+      .withEdgeReplicationDeliveryRetries(edgeReplicationDeliveryRetries)
+      .withEdgeReplicationDeliveryMinBackoff(edgeReplicationDeliveryMinBackoff.toScala)
+      .withEdgeReplicationDeliveryMaxBackoff(edgeReplicationDeliveryMaxBackoff.toScala)
+    // the interceptor also guards the push destination of edge replication, which is created from the Scala settings
+    eventProducerInterceptor.toScala.fold(scalaSettings) { interceptor =>
+      scalaSettings.withEventProducerInterceptor(new EventProducerInterceptorAdapter(interceptor))
+    }
+  }
 
 }

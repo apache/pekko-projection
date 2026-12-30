@@ -53,6 +53,7 @@ import pekko.stream.stage.GraphStage
 import pekko.stream.stage.GraphStageLogic
 import pekko.stream.stage.InHandler
 import pekko.stream.stage.OutHandler
+
 import org.slf4j.LoggerFactory
 
 /**
@@ -71,6 +72,26 @@ private[pekko] object EventPusher {
   private val KeepAliveMessage: Outgoing =
     (ConsumeEventIn(ConsumeEventIn.Message.KeepAlive(KeepAlive.defaultInstance)), None)
 
+  /**
+   * Replicated Event Sourcing: don't push events back to the replica that they came from, or that it gets directly
+   * from the replicas it is connected to. Both sides must agree on whether the stream is for a replicated entity.
+   */
+  private[internal] def replicatedEventOriginFilter(
+      source: EventProducerSource,
+      start: ConsumerEventStart): EventEnvelope[?] => Boolean =
+    (start.replicaInfo, source.replicatedEventOriginFilter) match {
+      case (Some(_), Some(filter)) => filter.createFilter(start.replicaInfo)
+      case (None, None)            => _ => true
+      case (Some(info), None)      =>
+        throw new IllegalArgumentException(
+          s"Stream [${source.streamId}] is not for Replicated Event Sourcing, but the consumer is the replica " +
+          s"[${info.replicaId}] of a replicated entity")
+      case (None, Some(_)) =>
+        throw new IllegalArgumentException(
+          s"Stream [${source.streamId}] is for Replicated Event Sourcing, but the consumer is not a replicated " +
+          "entity that accepts edge replication")
+    }
+
   def apply[E](
       originId: String,
       clientSettings: GrpcClientSettings,
@@ -81,16 +102,14 @@ private[pekko] object EventPusher {
     require(
       source.snapshotTransformation.isEmpty,
       s"Stream [${source.streamId}] uses starting from snapshots, which is not supported by event producer push")
-    // push doesn't apply the origin filter, so it would push events that originate from other replicas
-    require(
-      source.replicatedEventOriginFilter.isEmpty,
-      s"Stream [${source.streamId}] is for Replicated Event Sourcing, which is not supported by event producer push")
-
     implicit val ec: ExecutionContext = system.executionContext
     val client = EventConsumerServiceClient(clientSettings)
     val protoAnySerialization = new ProtoAnySerialization(system)
 
-    def encode(envelope: EventEnvelope[Any], consumerFilter: FilterStage.Filter): Future[Option[Event]] =
+    def encode(
+        envelope: EventEnvelope[Any],
+        consumerFilter: FilterStage.Filter,
+        originFilter: EventEnvelope[?] => Boolean): Future[Option[Event]] =
       if (envelope.filtered)
         Future.successful(None)
       else if (envelope.eventOption.isEmpty)
@@ -99,14 +118,19 @@ private[pekko] object EventPusher {
           new IllegalArgumentException(
             s"Event of persistenceId [${envelope.persistenceId}] with seqNr [${envelope.sequenceNr}] was not loaded. " +
             "The event must be loaded by the projection before it is pushed."))
-      else if (source.producerFilter(envelope) && consumerFilter.matches(envelope))
+      else if (originFilter(envelope) && source.producerFilter(envelope) && consumerFilter.matches(envelope))
         ProtobufProtocolConversions.transformAndEncodeEvent(source.transformation, envelope, protoAnySerialization)
       else
         Future.successful(None)
 
     def filterAndTransform(
         start: ConsumerEventStart): Flow[(EventEnvelope[E], ProjectionContext), Outgoing, NotUsed] = {
-      log.info2("Starting event push for stream id [{}], origin id [{}]", source.streamId, originId)
+      log.infoN(
+        "Starting event push for stream id [{}], origin id [{}]{}",
+        source.streamId,
+        originId,
+        start.replicaInfo.fold("")(info => s", remote replica [${info.replicaId}]"))
+      val originFilter = replicatedEventOriginFilter(source, start)
       val consumerFilter = FilterStage.updateFilter(
         FilterStage.Filter.empty,
         start.filter,
@@ -116,7 +140,7 @@ private[pekko] object EventPusher {
       Flow[(EventEnvelope[E], ProjectionContext)]
         .mapAsync(source.settings.transformationParallelism) {
           case (envelope, context) =>
-            encode(envelope.asInstanceOf[EventEnvelope[Any]], consumerFilter).map { encoded =>
+            encode(envelope.asInstanceOf[EventEnvelope[Any]], consumerFilter, originFilter).map { encoded =>
               log.traceN(
                 "Pushing {}event persistenceId [{}] with seqNr [{}]",
                 if (encoded.isEmpty) "filtered " else "",

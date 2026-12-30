@@ -69,6 +69,8 @@ message ConsumerEventInit {
 message ConsumerEventStart {
   // consumer defined event filters, applied by the producer
   repeated FilterCriteria filter = 1;
+  // only used for Replicated Event Sourcing, the replica that accepts the pushed events
+  ReplicaInfo replica_info = 2;
 }
 
 message KeepAlive { }

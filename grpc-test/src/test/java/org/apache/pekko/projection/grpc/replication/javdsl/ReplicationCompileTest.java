@@ -33,9 +33,11 @@ import org.apache.pekko.persistence.typed.javadsl.EventSourcedBehavior;
 import org.apache.pekko.projection.ProjectionContext;
 import org.apache.pekko.projection.ProjectionId;
 import org.apache.pekko.projection.grpc.consumer.ConsumerFilter;
+import org.apache.pekko.projection.grpc.consumer.javadsl.EventProducerPushDestination;
 import org.apache.pekko.projection.grpc.producer.EventProducerSettings;
 import org.apache.pekko.projection.grpc.producer.javadsl.EventProducer;
 import org.apache.pekko.projection.grpc.producer.javadsl.EventProducerSource;
+import org.apache.pekko.projection.grpc.replication.javadsl.EdgeReplication;
 import org.apache.pekko.projection.grpc.replication.javadsl.Replica;
 import org.apache.pekko.projection.grpc.replication.javadsl.ReplicatedBehaviors;
 import org.apache.pekko.projection.grpc.replication.javadsl.Replication;
@@ -205,11 +207,11 @@ public class ReplicationCompileTest {
     Set<EventProducerSource> allSources = new HashSet<>();
 
     Replication<MyCommand> replication = ShoppingCart.init(system);
-    allSources.add(replication.eventProducerService());
+    allSources.add(replication.eventProducerSource());
 
     // add additional EventProducerSource from other entities or
     // Pekko Projection gRPC
-    allSources.add(otherReplication.eventProducerService());
+    allSources.add(otherReplication.eventProducerSource());
 
     Function<HttpRequest, CompletionStage<HttpResponse>> route =
         EventProducer.grpcServiceHandler(system, allSources);
@@ -218,6 +220,69 @@ public class ReplicationCompileTest {
     Function<HttpRequest, CompletionStage<HttpResponse>> handler =
         ServiceHandler.concatOrNotFound(route);
     // #multi-service
+
+    CompletionStage<ServerBinding> bound = Http.get(system).newServerAt(host, port).bind(handler);
+  }
+
+  public static void edgeReplication(
+      ActorSystem<?> system, ReplicationSettings<MyCommand> settings, String host, int port) {
+    // #init-edge
+    // on the edge: `settings` has the cloud replicas to connect to as other replicas,
+    // no endpoint is bound
+    EdgeReplication<MyCommand> edgeReplication =
+        Replication.grpcEdgeReplication(settings, MyReplicatedBehavior::create, system);
+    // #init-edge
+    EntityRef<MyCommand> entityRef = edgeReplication.entityRefFactory().apply("entity-1");
+
+    // a behavior factory that is declared with a supertype is accepted
+    Function<Object, Behavior<MyCommand>> pretypedBehaviorFactory =
+        replicatedBehaviors -> {
+          throw new UnsupportedOperationException("just a dummy factory method");
+        };
+    EdgeReplication<MyCommand> pretypedEdgeReplication =
+        Replication.<MyCommand, String, Void>grpcEdgeReplication(
+            settings, pretypedBehaviorFactory, system);
+
+    // #init-allow-edge
+    // in the cloud: the endpoint also accepts the events that are pushed from the edge
+    Replication<MyCommand> replication =
+        Replication.grpcReplication(
+            settings.withEdgeReplication(true), MyReplicatedBehavior::create, system);
+
+    @SuppressWarnings("unchecked")
+    Function<HttpRequest, CompletionStage<HttpResponse>> handler =
+        ServiceHandler.concatOrNotFound(replication.createSingleServiceHandler());
+    // #init-allow-edge
+
+    CompletionStage<ServerBinding> bound = Http.get(system).newServerAt(host, port).bind(handler);
+  }
+
+  public static void multiEdgeReplication(
+      ActorSystem<?> system, ReplicationSettings<MyCommand> settings, String host, int port) {
+
+    Replication<Void> otherReplication = null;
+
+    // #multi-service-edge
+    Replication<MyCommand> replication =
+        Replication.grpcReplication(
+            settings.withEdgeReplication(true), MyReplicatedBehavior::create, system);
+
+    Set<EventProducerSource> allSources = new HashSet<>();
+    allSources.add(replication.eventProducerSource());
+    allSources.add(otherReplication.eventProducerSource());
+
+    // the destinations of the replicated entities that accept edge replication,
+    // and possibly destinations for event producer push
+    Set<EventProducerPushDestination> allDestinations = new HashSet<>();
+    replication.eventProducerPushDestination().ifPresent(allDestinations::add);
+    otherReplication.eventProducerPushDestination().ifPresent(allDestinations::add);
+
+    @SuppressWarnings("unchecked")
+    Function<HttpRequest, CompletionStage<HttpResponse>> handler =
+        ServiceHandler.concatOrNotFound(
+            EventProducer.grpcServiceHandler(system, allSources),
+            EventProducerPushDestination.grpcServiceHandler(allDestinations, system));
+    // #multi-service-edge
 
     CompletionStage<ServerBinding> bound = Http.get(system).newServerAt(host, port).bind(handler);
   }

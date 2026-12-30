@@ -26,11 +26,22 @@ import scala.concurrent.duration._
 import scala.util.Success
 import scala.util.Try
 
+import com.google.protobuf.timestamp.Timestamp
+import io.grpc.Status
+
 import org.apache.pekko
 import pekko.Done
 import pekko.actor.ActorRef
+import pekko.actor.testkit.typed.scaladsl.ActorTestKit
 import pekko.actor.testkit.typed.scaladsl.LogCapturing
 import pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
+import pekko.actor.typed.ActorSystem
+import pekko.actor.typed.scaladsl.Behaviors
+import pekko.cluster.sharding.typed.scaladsl.ClusterSharding
+import pekko.cluster.sharding.typed.scaladsl.Entity
+import pekko.cluster.typed.Cluster
+import pekko.cluster.typed.Join
+import pekko.grpc.GrpcClientSettings
 import pekko.grpc.GrpcServiceException
 import pekko.grpc.scaladsl.MetadataBuilder
 import pekko.persistence.AtomicWrite
@@ -39,6 +50,11 @@ import pekko.persistence.PersistentRepr
 import pekko.persistence.SerializedEvent
 import pekko.persistence.journal.AsyncWriteJournal
 import pekko.persistence.journal.Tagged
+import pekko.persistence.typed.ReplicaId
+import pekko.persistence.typed.ReplicationId
+import pekko.persistence.typed.internal.PublishedEventImpl
+import pekko.persistence.typed.internal.ReplicatedEventMetadata
+import pekko.persistence.typed.internal.VersionVector
 import pekko.projection.grpc.consumer.ConsumerFilter
 import pekko.projection.grpc.consumer.scaladsl.EventProducerPushDestination
 import pekko.projection.grpc.consumer.scaladsl.EventProducerPushDestination.Transformation
@@ -51,16 +67,20 @@ import pekko.projection.grpc.internal.proto.Event
 import pekko.projection.grpc.internal.proto.FilteredEvent
 import pekko.projection.grpc.internal.proto.KeepAlive
 import pekko.projection.grpc.internal.proto.Offset
+import pekko.projection.grpc.producer.EventProducerSettings
+import pekko.projection.grpc.replication.scaladsl.Replica
+import pekko.projection.grpc.replication.scaladsl.ReplicationProjectionProvider
+import pekko.projection.grpc.replication.scaladsl.ReplicationSettings
 import pekko.serialization.SerializationExtension
 import pekko.stream.scaladsl.Keep
 import pekko.stream.testkit.TestPublisher
 import pekko.stream.testkit.TestSubscriber
 import pekko.stream.testkit.scaladsl.TestSink
 import pekko.stream.testkit.scaladsl.TestSource
-import com.google.protobuf.timestamp.Timestamp
-import com.typesafe.config.ConfigFactory
-import io.grpc.Status
+
 import org.scalatest.wordspec.AnyWordSpecLike
+
+import com.typesafe.config.ConfigFactory
 
 object EventPusherConsumerServiceSpec {
   final case class WriteAttempt(repr: PersistentRepr, stored: Promise[Unit])
@@ -91,6 +111,13 @@ object EventPusherConsumerServiceSpec {
   private val config = ConfigFactory.parseString(s"""
     test.manual-journal.class = "${classOf[ManualJournal].getName}"
     pekko.actor.allow-java-serialization = off
+    """)
+
+  private val clusterConfig = ConfigFactory.parseString("""
+    pekko.actor.provider = cluster
+    pekko.cluster.jmx.enabled = off
+    pekko.remote.artery.canonical.hostname = "127.0.0.1"
+    pekko.remote.artery.canonical.port = 0
     """)
 }
 
@@ -302,6 +329,85 @@ class EventPusherConsumerServiceSpec
       responses.expectNoMessage(100.millis)
       events.sendComplete()
       responses.expectComplete()
+    }
+
+    "send the replica info to the producer when the destination is a replicated entity" in {
+      val replicationSettings = ReplicationSettings[String](
+        streamId,
+        ReplicaId("cloud1"),
+        EventProducerSettings(system),
+        Set(Replica(ReplicaId("cloud2"), 1, GrpcClientSettings.connectToServiceAt("127.0.0.1", 1).withTls(false))),
+        1.second,
+        1,
+        // never used, the projection is not started in this test
+        null: ReplicationProjectionProvider)
+      val (events, responses) = connect(destination.withEdgeReplication(replicationSettings))
+      events.sendNext(init())
+      val replicaInfo = responses.expectNext().getStart.getReplicaInfo
+      replicaInfo.replicaId shouldBe "cloud1"
+      replicaInfo.otherReplicaIds shouldBe Seq("cloud2")
+      events.sendComplete()
+      responses.expectComplete()
+
+      // not for other destinations
+      val (plainEvents, plainResponses) = connect()
+      plainEvents.sendNext(init())
+      plainResponses.expectNext().getStart.replicaInfo shouldBe empty
+      plainEvents.sendComplete()
+      plainResponses.expectComplete()
+    }
+
+    "send the deserialized event to the replicated entity" in {
+      val kit = ActorTestKit("event-pusher-replicated-entity", EventPusherConsumerServiceSpec.clusterConfig)
+      try {
+        val clusterSystem: ActorSystem[?] = kit.system
+        val cluster = Cluster(clusterSystem)
+        cluster.manager ! Join(cluster.selfMember.address)
+
+        val entityType = "ReplicatedEntity"
+        val replicationSettings = ReplicationSettings[Any](
+          entityType,
+          ReplicaId("cloud1"),
+          EventProducerSettings(clusterSystem),
+          Set.empty[Replica],
+          10.seconds,
+          1,
+          // never used, the projection is not started in this test
+          null: ReplicationProjectionProvider)
+        val received = kit.createTestProbe[PublishedEventImpl]()
+        ClusterSharding(clusterSystem).init(Entity(replicationSettings.entityTypeKey)(_ =>
+          Behaviors.receiveMessage {
+            case published: PublishedEventImpl =>
+              received.ref ! published
+              published.replyTo.foreach(_ ! Done)
+              Behaviors.same
+            case _ =>
+              Behaviors.unhandled
+          }))
+
+        val service = new EventPusherConsumerServiceImpl(
+          Set(EventProducerPushDestination(entityType, Nil)(clusterSystem).withEdgeReplication(replicationSettings)),
+          ProtoAnySerialization.Prefer.Scala)(clusterSystem)
+        val edgeReplica = ReplicaId("edge")
+        val pid = ReplicationId(entityType, "a", edgeReplica).persistenceId.id
+        val metadata = ReplicatedEventMetadata(edgeReplica, 1L, VersionVector.empty.updated("edge", 1L), false)
+        val clusterSerialization = new ProtoAnySerialization(clusterSystem)
+        val pushed = Event(pid, 1L, offset = offset, payload = Some(clusterSerialization.serialize("event")),
+          metadata = Some(clusterSerialization.serialize(metadata)))
+
+        val responses = service
+          .consumeEvent(
+            pekko.stream.scaladsl.Source(List(init(entityType), in(ConsumeEventIn.Message.Event(pushed)))),
+            new MetadataBuilder().build())
+          .runWith(TestSink())
+        responses.request(100)
+        responses.expectNext().message.isStart shouldBe true
+        received.receiveMessage(10.seconds).event shouldBe "event"
+        responses.expectNext(10.seconds, ack(pid, 1L))
+        responses.expectComplete()
+      } finally {
+        kit.shutdownTestKit()
+      }
     }
 
     "reject unknown stream id" in {
