@@ -13,6 +13,14 @@
 
 package org.apache.pekko.projection.grpc.internal
 
+import java.time.Instant
+
+import scala.concurrent.ExecutionContext
+import scala.concurrent.Future
+
+import com.google.protobuf.timestamp.Timestamp
+import io.grpc.Status
+
 import org.apache.pekko
 import pekko.Done
 import pekko.NotUsed
@@ -22,7 +30,6 @@ import pekko.annotation.InternalApi
 import pekko.grpc.GrpcServiceException
 import pekko.grpc.scaladsl.Metadata
 import pekko.persistence.query.NoOffset
-import pekko.persistence.query.{ Offset => QueryOffset }
 import pekko.persistence.query.TimestampOffset
 import pekko.persistence.query.scaladsl.ReadJournal
 import pekko.persistence.query.typed.EventEnvelope
@@ -30,6 +37,7 @@ import pekko.persistence.query.typed.scaladsl.CurrentEventsByPersistenceIdTypedQ
 import pekko.persistence.query.typed.scaladsl.EventTimestampQuery
 import pekko.persistence.query.typed.scaladsl.EventsBySliceQuery
 import pekko.persistence.query.typed.scaladsl.LoadEventQuery
+import pekko.persistence.query.{ Offset => QueryOffset }
 import pekko.persistence.typed.PersistenceId
 import pekko.projection.grpc.internal.proto.Event
 import pekko.projection.grpc.internal.proto.EventProducerServicePowerApi
@@ -50,14 +58,9 @@ import pekko.stream.scaladsl.BidiFlow
 import pekko.stream.scaladsl.Flow
 import pekko.stream.scaladsl.Sink
 import pekko.stream.scaladsl.Source
-import com.google.protobuf.timestamp.Timestamp
-import io.grpc.Status
+
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
-
-import java.time.Instant
-import scala.concurrent.ExecutionContext
-import scala.concurrent.Future
 
 /**
  * INTERNAL API

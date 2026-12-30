@@ -28,6 +28,7 @@ import pekko.persistence.query.NoOffset
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.projection.grpc.consumer.javadsl
 import pekko.projection.grpc.consumer.scaladsl.EventProducerPushDestination.Transformation
+
 import org.scalatest.wordspec.AnyWordSpecLike
 
 class EventProducerPushDestinationSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with LogCapturing {

@@ -26,6 +26,8 @@ import scala.concurrent.Future
 import scala.concurrent.duration._
 import scala.jdk.FutureConverters._
 
+import io.grpc.Status
+
 import org.apache.pekko
 import pekko.Done
 import pekko.actor.testkit.typed.scaladsl.LogCapturing
@@ -56,9 +58,10 @@ import pekko.projection.grpc.replication.scaladsl.ReplicatedBehaviors
 import pekko.projection.grpc.replication.scaladsl.Replication
 import pekko.projection.grpc.replication.scaladsl.ReplicationProjectionProvider
 import pekko.projection.grpc.replication.scaladsl.ReplicationSettings
-import com.typesafe.config.ConfigFactory
-import io.grpc.Status
+
 import org.scalatest.wordspec.AnyWordSpecLike
+
+import com.typesafe.config.ConfigFactory
 
 object ReplicationInterceptorSpec {
   private val config = ConfigFactory.parseString(s"""

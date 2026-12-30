@@ -36,8 +36,10 @@ import pekko.stream.KillSwitches
 import pekko.stream.scaladsl.Keep
 import pekko.stream.scaladsl.Sink
 import pekko.stream.scaladsl.Source
-import com.typesafe.config.ConfigFactory
+
 import org.scalatest.wordspec.AnyWordSpecLike
+
+import com.typesafe.config.ConfigFactory
 
 class GrpcReadJournalFilterInitializationSpec
     extends ScalaTestWithActorTestKit(ConfigFactory.parseString("pekko.http.server.enable-http2 = on"))

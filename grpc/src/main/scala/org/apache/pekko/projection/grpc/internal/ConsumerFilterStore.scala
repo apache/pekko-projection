@@ -45,6 +45,7 @@ import pekko.cluster.ddata.typed.scaladsl.ReplicatorMessageAdapter
 import pekko.projection.grpc.consumer.ConsumerFilter
 import pekko.projection.grpc.consumer.ConsumerFilter.ConsumerFilterSettings
 import pekko.projection.grpc.consumer.ConsumerFilter.FilterCriteria
+
 import org.slf4j.LoggerFactory
 
 /**

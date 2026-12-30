@@ -18,9 +18,9 @@ import java.io.IOException
 import scala.annotation.tailrec
 import scala.util.control.NoStackTrace
 
-import org.apache.pekko.annotation.InternalApi
-
 import io.grpc.Status
+
+import org.apache.pekko.annotation.InternalApi
 
 /**
  * INTERNAL API

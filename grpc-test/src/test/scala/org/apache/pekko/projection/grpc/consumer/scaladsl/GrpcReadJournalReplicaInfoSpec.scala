@@ -32,8 +32,10 @@ import pekko.projection.grpc.internal.ProtoAnySerialization
 import pekko.projection.grpc.internal.proto
 import pekko.stream.scaladsl.Sink
 import pekko.stream.scaladsl.Source
-import com.typesafe.config.ConfigFactory
+
 import org.scalatest.wordspec.AnyWordSpecLike
+
+import com.typesafe.config.ConfigFactory
 
 class GrpcReadJournalReplicaInfoSpec
     extends ScalaTestWithActorTestKit(ConfigFactory.parseString("pekko.http.server.enable-http2 = on"))

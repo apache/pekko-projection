@@ -13,6 +13,15 @@
 
 package org.apache.pekko.projection.grpc.internal
 
+import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
+
+import scala.concurrent.Future
+import scala.concurrent.Promise
+import scala.concurrent.duration._
+
+import io.grpc.Status
+
 import org.apache.pekko
 import pekko.Done
 import pekko.NotUsed
@@ -63,16 +72,11 @@ import pekko.stream.testkit.TestSubscriber
 import pekko.stream.testkit.scaladsl.TestSink
 import pekko.stream.testkit.scaladsl.TestSource
 import pekko.testkit.SocketUtil
-import com.typesafe.config.ConfigFactory
-import io.grpc.Status
+
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpecLike
 
-import java.time.Instant
-import java.util.concurrent.ConcurrentHashMap
-import scala.concurrent.Future
-import scala.concurrent.Promise
-import scala.concurrent.duration._
+import com.typesafe.config.ConfigFactory
 
 object EventProducerServiceSpec {
   val grpcPort: Int = SocketUtil.temporaryServerAddress("127.0.0.1").getPort

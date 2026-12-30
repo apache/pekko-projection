@@ -22,6 +22,7 @@ import pekko.annotation.ApiMayChange
 import pekko.grpc.scaladsl.Metadata
 import pekko.grpc.scaladsl.MetadataBuilder
 import pekko.projection.grpc.consumer.scaladsl.GrpcReadJournal
+
 import com.typesafe.config.Config
 
 @ApiMayChange

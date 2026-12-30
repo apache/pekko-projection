@@ -32,6 +32,8 @@ import scala.concurrent.Future
 import scala.concurrent.duration._
 import scala.jdk.FutureConverters._
 
+import com.google.protobuf.timestamp.Timestamp
+
 import org.apache.pekko
 import pekko.Done
 import pekko.NotUsed
@@ -57,9 +59,10 @@ import pekko.stream.QueueOfferResult
 import pekko.stream.scaladsl.Flow
 import pekko.stream.scaladsl.Sink
 import pekko.stream.scaladsl.Source
-import com.google.protobuf.timestamp.Timestamp
-import com.typesafe.config.ConfigFactory
+
 import org.scalatest.wordspec.AnyWordSpecLike
+
+import com.typesafe.config.ConfigFactory
 
 class JavaGrpcReplayProjectionSpec
     extends ScalaTestWithActorTestKit(

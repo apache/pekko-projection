@@ -16,9 +16,11 @@ package org.apache.pekko.projection.grpc.consumer
 import org.apache.pekko
 import pekko.grpc.scaladsl.MetadataBuilder
 import pekko.grpc.scaladsl.StringEntry
-import com.typesafe.config.ConfigFactory
+
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpecLike
+
+import com.typesafe.config.ConfigFactory
 
 class GrpcQuerySettingsSpec extends AnyWordSpecLike with Matchers {
   "The GrpcQuerySettings" should {

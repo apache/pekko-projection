@@ -17,9 +17,12 @@ import java.time.Instant
 import java.util
 import java.util.Optional
 import java.util.concurrent.CompletionStage
+
 import scala.concurrent.ExecutionContext
 import scala.jdk.FutureConverters._
 import scala.jdk.OptionConverters._
+
+import com.google.protobuf.Descriptors
 
 import org.apache.pekko
 import pekko.Done
@@ -40,7 +43,6 @@ import pekko.projection.grpc.consumer.scaladsl
 import pekko.projection.grpc.internal.ProtoAnySerialization
 import pekko.projection.internal.CanTriggerReplay
 import pekko.stream.javadsl.Source
-import com.google.protobuf.Descriptors
 
 @ApiMayChange
 object GrpcReadJournal {

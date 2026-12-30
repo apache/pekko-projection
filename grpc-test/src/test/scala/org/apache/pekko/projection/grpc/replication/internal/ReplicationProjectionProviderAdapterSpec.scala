@@ -40,6 +40,7 @@ import pekko.projection.r2dbc.internal.BySliceSourceProviderAdapter
 import pekko.projection.scaladsl.SourceProvider
 import pekko.stream.scaladsl.FlowWithContext
 import pekko.stream.scaladsl.Source
+
 import org.scalatest.wordspec.AnyWordSpecLike
 
 object ReplicationProjectionProviderAdapterSpec {

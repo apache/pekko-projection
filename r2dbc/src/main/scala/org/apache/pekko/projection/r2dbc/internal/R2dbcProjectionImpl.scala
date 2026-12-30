@@ -22,6 +22,8 @@ import scala.concurrent.Future
 import scala.concurrent.duration.FiniteDuration
 import scala.util.control.NonFatal
 
+import io.r2dbc.spi.ConnectionFactory
+
 import org.apache.pekko
 import pekko.Done
 import pekko.actor.typed.ActorSystem
@@ -78,10 +80,11 @@ import pekko.projection.scaladsl.SourceProvider
 import pekko.stream.RestartSettings
 import pekko.stream.scaladsl.FlowWithContext
 import pekko.stream.scaladsl.Source
-import com.typesafe.config.Config
-import io.r2dbc.spi.ConnectionFactory
+
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
+
+import com.typesafe.config.Config
 
 /**
  * INTERNAL API

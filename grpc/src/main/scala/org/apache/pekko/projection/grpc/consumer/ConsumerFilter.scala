@@ -18,6 +18,8 @@ import java.util.{ Set => JSet }
 
 import scala.annotation.tailrec
 import scala.concurrent.duration.FiniteDuration
+import scala.jdk.CollectionConverters._
+import scala.jdk.DurationConverters._
 
 import org.apache.pekko
 import pekko.actor.typed.ActorRef
@@ -30,8 +32,7 @@ import pekko.annotation.InternalApi
 import pekko.persistence.typed.ReplicaId
 import pekko.projection.grpc.internal.ConsumerFilterRegistry
 import pekko.projection.grpc.internal.TopicFilter
-import scala.jdk.DurationConverters._
-import scala.jdk.CollectionConverters._
+
 import com.typesafe.config.Config
 
 /**

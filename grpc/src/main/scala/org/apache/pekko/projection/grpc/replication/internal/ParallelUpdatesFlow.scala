@@ -13,6 +13,8 @@
 
 package org.apache.pekko.projection.grpc.replication.internal
 
+import scala.concurrent.Future
+
 import org.apache.pekko
 import pekko.Done
 import pekko.NotUsed
@@ -23,8 +25,6 @@ import pekko.stream.ActorAttributes
 import pekko.stream.Supervision
 import pekko.stream.scaladsl.Flow
 import pekko.stream.scaladsl.FlowWithContext
-
-import scala.concurrent.Future
 
 /**
  * INTERNAL API

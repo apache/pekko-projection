@@ -13,11 +13,6 @@
 
 package org.apache.pekko.projection.grpc.producer.javadsl
 
-import org.apache.pekko
-import pekko.annotation.ApiMayChange
-import pekko.persistence.query.typed.EventEnvelope
-import pekko.projection.grpc.producer.scaladsl
-
 import java.util.Optional
 import java.util.concurrent.CompletionStage
 import java.util.function.{ Function => JFunction }
@@ -27,6 +22,11 @@ import scala.concurrent.Future
 import scala.jdk.FutureConverters._
 import scala.jdk.OptionConverters._
 import scala.reflect.ClassTag
+
+import org.apache.pekko
+import pekko.annotation.ApiMayChange
+import pekko.persistence.query.typed.EventEnvelope
+import pekko.projection.grpc.producer.scaladsl
 
 @ApiMayChange
 @FunctionalInterface

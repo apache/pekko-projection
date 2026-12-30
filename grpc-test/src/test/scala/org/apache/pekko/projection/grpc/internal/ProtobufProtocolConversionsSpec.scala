@@ -27,6 +27,7 @@ import pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import pekko.persistence.query.TimestampOffset
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.projection.grpc.producer.scaladsl.EventProducer.Transformation
+
 import org.scalatest.wordspec.AnyWordSpecLike
 
 object ProtobufProtocolConversionsSpec {

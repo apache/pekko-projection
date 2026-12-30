@@ -24,6 +24,8 @@ import scala.concurrent.Future
 import scala.concurrent.duration._
 import scala.util.control.NoStackTrace
 
+import io.grpc.Status
+
 import org.apache.pekko
 import pekko.NotUsed
 import pekko.actor.testkit.typed.scaladsl.LogCapturing
@@ -37,9 +39,10 @@ import pekko.projection.grpc.internal.ConnectionException
 import pekko.projection.grpc.internal.proto
 import pekko.stream.scaladsl.Sink
 import pekko.stream.scaladsl.Source
-import com.typesafe.config.ConfigFactory
-import io.grpc.Status
+
 import org.scalatest.wordspec.AnyWordSpecLike
+
+import com.typesafe.config.ConfigFactory
 
 class GrpcReadJournalConnectionSpec
     extends ScalaTestWithActorTestKit(ConfigFactory.parseString("pekko.http.server.enable-http2 = on"))

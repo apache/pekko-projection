@@ -25,6 +25,9 @@ import scala.collection.immutable
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 
+import io.r2dbc.spi.Connection
+import io.r2dbc.spi.Statement
+
 import org.apache.pekko
 import pekko.Done
 import pekko.actor.Cancellable
@@ -38,9 +41,9 @@ import pekko.persistence.query.TimestampOffset
 import pekko.persistence.query.UpdatedDurableState
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.query.typed.scaladsl.EventTimestampQuery
+import pekko.persistence.r2dbc.Dialect
 import pekko.persistence.r2dbc.internal.EnvelopeOrigin
 import pekko.persistence.r2dbc.internal.R2dbcExecutor
-import pekko.persistence.r2dbc.Dialect
 import pekko.persistence.r2dbc.internal.Sql.DialectInterpolation
 import pekko.persistence.typed.PersistenceId
 import pekko.projection.BySlicesSourceProvider
@@ -54,8 +57,7 @@ import pekko.projection.r2dbc.R2dbcProjectionSettings
 import pekko.projection.r2dbc.internal.h2.H2R2dbcOffsetStore
 import pekko.projection.r2dbc.internal.mariadb.MariaDBR2dbcOffsetStore
 import pekko.projection.r2dbc.internal.mysql.MySQLR2dbcOffsetStore
-import io.r2dbc.spi.Connection
-import io.r2dbc.spi.Statement
+
 import org.slf4j.LoggerFactory
 
 /**

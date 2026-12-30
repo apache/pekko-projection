@@ -22,10 +22,12 @@ import pekko.cluster.typed.Join
 import pekko.projection.grpc.consumer.ConsumerFilter
 import pekko.projection.grpc.consumer.ConsumerFilter.ConsumerFilterSettings
 import pekko.projection.grpc.consumer.ConsumerFilter.CurrentFilter
-import com.typesafe.config.Config
-import com.typesafe.config.ConfigFactory
+
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpecLike
+
+import com.typesafe.config.Config
+import com.typesafe.config.ConfigFactory
 
 abstract class ConsumerFilterStoreSpec(implName: String, config: Config)
     extends ScalaTestWithActorTestKit(config)
