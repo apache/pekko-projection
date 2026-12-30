@@ -13,6 +13,8 @@
 
 package org.apache.pekko.projection.scaladsl
 
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 
 import scala.concurrent.ExecutionContext
@@ -62,7 +64,10 @@ import pekko.util.Timeout
     topics.computeIfAbsent(projectionName,
       _ => {
         val name = topicName(projectionName)
-        system.systemActorOf(Topic[ProjectionManagementCommand](name), name)
+        // the projection name may contain characters that are not allowed in actor names
+        system.systemActorOf(
+          Topic[ProjectionManagementCommand](name),
+          URLEncoder.encode(name, StandardCharsets.UTF_8))
       })
   }
 

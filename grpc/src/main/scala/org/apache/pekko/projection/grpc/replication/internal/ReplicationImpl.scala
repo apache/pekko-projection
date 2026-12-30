@@ -13,6 +13,9 @@
 
 package org.apache.pekko.projection.grpc.replication.internal
 
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
 import org.apache.pekko
 import pekko.Done
 import pekko.NotUsed
@@ -113,6 +116,13 @@ private[pekko] object ReplicationImpl {
       entityRefFactory = entityRefFactory)
   }
 
+  /**
+   * Replica ids and entity type names are used in the names of the sharded daemon processes, and may contain
+   * characters that are not allowed in actor names.
+   */
+  private def sanitizeActorName(text: String): String =
+    URLEncoder.encode(text, StandardCharsets.UTF_8)
+
   private def startConsumer[C](
       remoteReplica: Replica,
       settings: ReplicationSettings[C],
@@ -164,7 +174,7 @@ private[pekko] object ReplicationImpl {
         case Some(role) => defaultWithShardingSettings.withRole(role)
       }
     }
-    ShardedDaemonProcess(system).init(projectionName, remoteReplica.numberOfConsumers,
+    ShardedDaemonProcess(system).init(sanitizeActorName(projectionName), remoteReplica.numberOfConsumers,
       { idx =>
         val sliceRange = sliceRanges(idx)
         val projectionKey = s"${sliceRange.min}-${sliceRange.max}"
