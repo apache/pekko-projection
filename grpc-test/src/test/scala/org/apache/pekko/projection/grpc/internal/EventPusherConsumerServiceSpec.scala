@@ -36,6 +36,7 @@ import pekko.grpc.scaladsl.MetadataBuilder
 import pekko.persistence.AtomicWrite
 import pekko.persistence.FilteredPayload
 import pekko.persistence.PersistentRepr
+import pekko.persistence.SerializedEvent
 import pekko.persistence.journal.AsyncWriteJournal
 import pekko.persistence.journal.Tagged
 import pekko.projection.grpc.consumer.ConsumerFilter
@@ -50,6 +51,7 @@ import pekko.projection.grpc.internal.proto.Event
 import pekko.projection.grpc.internal.proto.FilteredEvent
 import pekko.projection.grpc.internal.proto.KeepAlive
 import pekko.projection.grpc.internal.proto.Offset
+import pekko.serialization.SerializationExtension
 import pekko.stream.scaladsl.Keep
 import pekko.stream.testkit.TestPublisher
 import pekko.stream.testkit.TestSubscriber
@@ -162,11 +164,55 @@ class EventPusherConsumerServiceSpec
       val write = journal.expectMsgType[WriteAttempt]
       write.repr.persistenceId shouldBe "Test|a"
       write.repr.sequenceNr shouldBe 1L
-      write.repr.payload shouldBe Tagged("event", Set("tag"))
       responses.expectNoMessage(200.millis)
 
       write.stored.success(())
       responses.expectNext(ack("Test|a", 1))
+    }
+
+    "store the serialized event when there is no transformation" in {
+      val journal = writes()
+      val (events, responses) = connect()
+      events.sendNext(init())
+      responses.expectNext()
+      events.sendNext(event("Test|i", 1))
+
+      val write = journal.expectMsgType[WriteAttempt]
+      write.repr.payload match {
+        case Tagged(serialized: SerializedEvent, tags) =>
+          tags shouldBe Set("tag")
+          SerializationExtension(system.classicSystem)
+            .deserialize(serialized.bytes, serialized.serializerId, serialized.serializerManifest)
+            .get shouldBe "event"
+        case other => fail(s"Unexpected payload [$other]")
+      }
+      write.stored.success(())
+      responses.expectNext(ack("Test|i", 1))
+    }
+
+    "store the deserialized event when there is a transformation, also if it doesn't change the event" in {
+      val journal = writes()
+      val (events, responses) =
+        connect(destination.withTransformation(Transformation.identity.registerOrElsePayloadMapper(_.eventOption)))
+      events.sendNext(init())
+      responses.expectNext()
+      events.sendNext(event("Test|j", 1))
+
+      val write = journal.expectMsgType[WriteAttempt]
+      write.repr.payload shouldBe Tagged("event", Set("tag"))
+      write.stored.success(())
+      responses.expectNext(ack("Test|j", 1))
+    }
+
+    "fail the stream without storing the event when its serializer is unknown" in {
+      val journal = writes()
+      val (events, responses) = connect()
+      events.sendNext(init())
+      responses.expectNext()
+      events.sendNext(
+        event("Test|k", 1, com.google.protobuf.any.Any("ser.pekko.io/987654321", com.google.protobuf.ByteString.EMPTY)))
+      responses.expectError()
+      journal.expectNoMessage(100.millis)
     }
 
     "acknowledge in the order the events were received" in {
