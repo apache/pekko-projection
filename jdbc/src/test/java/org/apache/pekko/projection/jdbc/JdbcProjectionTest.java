@@ -384,7 +384,6 @@ public class JdbcProjectionTest {
     ProjectionId projectionId = genRandomProjectionId();
 
     StringBuffer str = new StringBuffer();
-    CountDownLatch latch = new CountDownLatch(3);
 
     Projection<Envelope> projection =
         JdbcProjection.atLeastOnce(
@@ -392,22 +391,18 @@ public class JdbcProjectionTest {
                 sourceProvider(entityId),
                 jdbcSessionCreator,
                 // fail on fourth offset
-                () -> concatHandler(str, latch, offset -> offset == 4),
+                () -> concatHandler(str, new CountDownLatch(0), offset -> offset == 4),
                 testKit.system())
             .withSaveOffset(1, Duration.ZERO);
 
     projectionTestKit.runWithTestSink(
         projection,
         (probe) -> {
-          /*
-           * We only want to process 3 elements through the handler, but given buffering within the projections
-           * at-least-once impl. we actually process +1 element than we requested with the TestSink().
-           *
-           * See https://github.com/akka/akka-projection/issues/462 for a possible solution.
-           */
-          probe.request(2);
-          probe.expectNextN(2);
-          assertTrue(latch.await(3, TimeUnit.SECONDS));
+          probe.request(3);
+          // The failure of the fourth envelope may overtake the third element that is emitted
+          // downstream, so wait for the outcome of the first three envelopes instead of expecting
+          // three elements.
+          assertStoredOffset(projectionId, 3L);
           assertEquals("abc|def|ghi|", str.toString());
           expectNextUntilErrorMessage(probe, failMessage(4));
         });
@@ -429,6 +424,8 @@ public class JdbcProjectionTest {
         () -> {
           assertEquals("abc|def|ghi|jkl|mno|pqr|", str.toString());
         });
+
+    assertStoredOffset(projectionId, 6L);
   }
 
   @Test
