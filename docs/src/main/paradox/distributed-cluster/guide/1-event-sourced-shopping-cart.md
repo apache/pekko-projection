@@ -1,0 +1,192 @@
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one or more
+  license agreements; and to You under the Apache License, version 2.0:
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+  This file is part of the Apache Pekko project, which was derived from Akka.
+-->
+
+# Part 1: Event Sourced Shopping Cart
+
+As the other features of Pekko Distributed Cluster are built on top of Event Sourcing, let us start by implementing a shopping
+cart using the @extref:[Pekko Event Sourced Behavior API](pekko:typed/persistence.html). When this first step is completed, end users
+will be able to add and remove items to a cart and finally check it out.
+
+We will build the cart as an Event Sourced entity, if you are unfamiliar with Event Sourcing, refer to
+[Event Sourcing](https://martinfowler.com/eaaDev/EventSourcing.html) for an explanation.
+
+## Implementing an Event Sourced shopping cart
+
+### Commands
+
+Commands are the public API of an entity that other parts of the system use to interact with it. Entity state can only be changed by commands. The results of commands are emitted as events. A command can request state changes, and different events might be generated depending on the current state of the entity. A command can also be rejected if it has invalid input or can’t be handled by the current state of the entity.
+
+Scala
+:  @@snip [ShoppingCart.scala](/samples/grpc/shopping-cart-service-scala/src/main/scala/shopping/cart/ShoppingCart.scala) { #commands #events }
+
+Java
+:  @@snip [ShoppingCart.java](/samples/grpc/shopping-cart-service-java/src/main/java/shopping/cart/ShoppingCart.java) { #commands #events }
+
+### State
+
+Items added to the Cart are added to a `Map`. The contents of the `Map` comprise the Cart’s state along with an optional checkout timestamp, which
+is set when the cart is checked out:
+
+Scala
+:  @@snip [ShoppingCart.scala](/samples/grpc/shopping-cart-service-scala/src/main/scala/shopping/cart/ShoppingCart.scala) { #state }
+
+Java
+:  @@snip [ShoppingCart.java](/samples/grpc/shopping-cart-service-java/src/main/java/shopping/cart/ShoppingCart.java) { #state }
+
+
+### Command handler
+
+The Cart entity will receive commands that request changes to Cart state. We will implement a command handler to process these commands and emit a reply,
+the handler logic selected is different depending on if the cart is checked out already, replying with an error, or if the cart is still open for
+adding and removing items.
+
+The command handler for an open cart looks like this:
+
+Scala
+:  @@snip [ShoppingCart.scala](/samples/grpc/shopping-cart-service-scala/src/main/scala/shopping/cart/ShoppingCart.scala) { #commandHandler }
+
+Java
+:  @@snip [ShoppingCart.java](/samples/grpc/shopping-cart-service-java/src/main/java/shopping/cart/ShoppingCart.java) { #commandHandler }
+
+@@@ div { .group-java }
+
+The actual logic for handling the commands is implemented in methods on the `ShoppingCart` class, for example the `onAddItem` method:
+
+Java
+:  @@snip [ShoppingCart.java](/samples/grpc/shopping-cart-service-java/src/main/java/shopping/cart/ShoppingCart.java) { #onAddItem }
+
+@@@
+
+### Event handler
+
+From commands, the entity creates events that represent state changes. Aligning with the command handler above, the entity’s event handler reacts to events and updates the state. The events are continuously persisted to the Event Journal datastore, while the entity state is kept in memory. Other parts of the application may listen to the events. In case of a restart, the entity recovers its latest state by replaying the events from the Event Journal.
+
+
+Scala
+:  @@snip [ShoppingCart.scala](/samples/grpc/shopping-cart-service-scala/src/main/scala/shopping/cart/ShoppingCart.scala) { #eventHandler }
+
+Java
+:  @@snip [ShoppingCart.java](/samples/grpc/shopping-cart-service-java/src/main/java/shopping/cart/ShoppingCart.java) { #eventHandler }
+
+
+### Wiring it all together
+
+To glue the command handler, event handler, and state together, we need some initialization code. Our code will distribute the Cart entities over nodes in the Pekko Cluster with @extref:[Cluster Sharding](pekko:typed/cluster-sharding.html), enable snapshots to reduce recovery time when the entity is started, and restart with backoff in the case of failure.
+
+Scala
+:  @@snip [ShoppingCart.scala](/samples/grpc/shopping-cart-service-scala/src/main/scala/shopping/cart/ShoppingCart.scala) { #init }
+
+Java
+:  @@snip [ShoppingCart.java](/samples/grpc/shopping-cart-service-java/src/main/java/shopping/cart/ShoppingCart.java) { #init }
+
+
+## Serialization
+
+The state, commands and events of the entity must be serializable because they are written to the datastore or sent between nodes within the Pekko cluster. The sample project includes built-in CBOR serialization using the @extref:[Pekko Serialization Jackson module](pekko:serialization-jackson.html). You do not need to do anything specific to take advantage of CBOR, but this section explains how it is included.
+The state, commands and events are marked as `org.apache.pekko.serialization.jackson.CborSerializable` which is configured to use the built-in CBOR serialization.
+
+## Client access with Pekko gRPC
+
+To allow users to actually use the service we need a public API reachable over the internet. For this we will use @extref:[Pekko gRPC](pekko-grpc:index.html)
+giving us a type safe, efficient protocol that allows clients to be written in many languages.
+
+The service descriptor for the API is defined in protobuf and mirrors the set of commands the entity accepts:
+
+Scala
+:  @@snip [ShoppingCartService.proto](/samples/grpc/shopping-cart-service-scala/src/main/protobuf/ShoppingCartService.proto) { #service }
+
+Java
+:  @@snip [ShoppingCartService.proto](/samples/grpc/shopping-cart-service-java/src/main/protobuf/ShoppingCartService.proto) { #service }
+
+When compiling the project the Pekko gRPC @scala[sbt]@java[maven] plugin generates a service interface for us to implement.
+Our implementation of it interacts with the entity:
+
+Scala
+:  @@snip [ShoppingCartServiceImpl.scala](/samples/grpc/shopping-cart-service-scala/src/main/scala/shopping/cart/ShoppingCartServiceImpl.scala) { #service-impl }
+
+Java
+:  @@snip [ShoppingCartServiceImpl.java](/samples/grpc/shopping-cart-service-java/src/main/java/shopping/cart/ShoppingCartServiceImpl.java) { #service-impl }
+
+Finally, we need to start the HTTP server, making service implementation available for calls from external clients:
+
+Scala
+:  @@snip [ShoppingCartServer.scala](/samples/grpc/shopping-cart-service-scala/src/main/scala/shopping/cart/ShoppingCartServer.scala) { #startServerNoPublish }
+
+Java
+:  @@snip [ShoppingCartServer.java](/samples/grpc/shopping-cart-service-java/src/main/java/shopping/cart/ShoppingCartServer.java) { #startServerNoPublish }
+
+The Pekko HTTP server must be running with HTTP/2 to serve gRPC. This is the default since Pekko HTTP 2.0.0.
+
+## Running the sample
+
+The complete sample can be downloaded, but note that it also includes the next step of the guide:
+
+  * Scala: [shopping-cart-service-scala](https://github.com/apache/pekko-projection/tree/main/samples/grpc/shopping-cart-service-scala) and [shopping-analytics-service-scala](https://github.com/apache/pekko-projection/tree/main/samples/grpc/shopping-analytics-service-scala)
+  * Java: [shopping-cart-service-java](https://github.com/apache/pekko-projection/tree/main/samples/grpc/shopping-cart-service-java) and [shopping-analytics-service-java](https://github.com/apache/pekko-projection/tree/main/samples/grpc/shopping-analytics-service-java)
+
+Before running the sample locally you will need to run a PostgreSQL instance in docker, it can be started with the included
+`docker-compose.yml`. Run it and create the needed database schema:
+
+```shell
+docker compose up --wait
+docker exec -i postgres_db psql -U postgres -t < ddl-scripts/create_tables.sql
+```
+
+@@@ div { .group-scala }
+
+To start the sample:
+
+```shell
+sbt -Dconfig.resource=local1.conf run
+```
+
+And optionally one or two more Pekko cluster nodes:
+
+```shell
+sbt -Dconfig.resource=local2.conf run
+sbt -Dconfig.resource=local3.conf run
+```
+
+@@@
+
+@@@ div { .group-java }
+
+```shell
+mvn compile exec:exec -DAPP_CONFIG=local1.conf
+```
+
+And optionally one or two more Pekko cluster nodes:
+```shell
+mvn compile exec:exec -DAPP_CONFIG=local2.conf
+mvn compile exec:exec -DAPP_CONFIG=local3.conf
+```
+
+@@@
+
+Try it with [grpcurl](https://github.com/fullstorydev/grpcurl):
+
+```shell
+# add item to cart
+grpcurl -d '{"cartId":"cart1", "itemId":"socks", "quantity":3}' -plaintext 127.0.0.1:8101 shoppingcart.ShoppingCartService.AddItem
+
+# get cart
+grpcurl -d '{"cartId":"cart1"}' -plaintext 127.0.0.1:8101 shoppingcart.ShoppingCartService.GetCart
+
+# update quantity of item
+grpcurl -d '{"cartId":"cart1", "itemId":"socks", "quantity":5}' -plaintext 127.0.0.1:8101 shoppingcart.ShoppingCartService.AddItem
+
+# check out cart
+grpcurl -d '{"cartId":"cart1"}' -plaintext 127.0.0.1:8101 shoppingcart.ShoppingCartService.Checkout
+```
+
+or same `grpcurl` commands to port 8102 to reach node 2.
+
+## What's next?
+
+ * Making the events of the service available for consumption in a separately deployed service

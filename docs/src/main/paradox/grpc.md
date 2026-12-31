@@ -75,6 +75,12 @@ The table below shows `pekko-projection-grpc`'s direct dependencies, and the sec
 On the consumer side the `Projection` is an ordinary @ref:[SourceProvider for eventsBySlices](eventsourced.md#sourceprovider-for-eventsbyslices)
 that is using `eventsBySlices` from the @apidoc[GrpcReadJournal].
 
+Scala
+:  @@snip [ShoppingCartEventConsumer.scala](/samples/grpc/shopping-analytics-service-scala/src/main/scala/shopping/analytics/ShoppingCartEventConsumer.scala) { #initProjections }
+
+Java
+:  @@snip [ShoppingCartEventConsumer.java](/samples/grpc/shopping-analytics-service-java/src/main/java/shopping/analytics/ShoppingCartEventConsumer.java) { #initProjections }
+
 The Protobuf descriptors are defined when the @apidoc[GrpcReadJournal] is created. The descriptors are used
 when deserializing the received events. @scala[The `protobufDescriptors` is a list of the `javaDescriptor` for the used protobuf messages.
 It is defined in the ScalaPB generated `Proto` companion object.]
@@ -102,16 +108,34 @@ can be called. After closing the `GrpcReadJournal` instance cannot be used again
 
 ## Producer
 
-Apache Pekko Projections gRPC provides the gRPC service implementation that is used by the consumer side. It is created with the @apidoc[EventProducer$].
+Apache Pekko Projections gRPC provides the gRPC service implementation that is used by the consumer side. It is created with the @apidoc[EventProducer$]:
+
+Scala
+:  @@snip [PublishEvents.scala](/samples/grpc/shopping-cart-service-scala/src/main/scala/shopping/cart/PublishEvents.scala) { #eventProducerService }
+
+Java
+:  @@snip [PublishEvents.java](/samples/grpc/shopping-cart-service-java/src/main/java/shopping/cart/PublishEvents.java) { #eventProducerService }
 
 Events can be transformed by application specific code on the producer side. The purpose is to be able to have a
 different public representation from the internal representation (stored in journal). The transformation functions
 are registered when creating the `EventProducer` service. Here is an example of one of those transformation functions
-accessing the projection envelope to include the shopping cart id in the public message type passed to consumers.
+accessing the projection envelope to include the shopping cart id in the public message type passed to consumers:
+
+Scala
+:  @@snip [PublishEvents.scala](/samples/grpc/shopping-cart-service-scala/src/main/scala/shopping/cart/PublishEvents.scala) { #transformItemUpdated }
+
+Java
+:  @@snip [PublishEvents.java](/samples/grpc/shopping-cart-service-java/src/main/java/shopping/cart/PublishEvents.java) { #transformItemUpdated }
 
 To omit an event the transformation function can return @scala[`None`]@java[`Optional.empty()`].
 
-That `EventProducer` service is started in an Apache Pekko gRPC server.
+That `EventProducer` service is started in an Apache Pekko gRPC server like this:
+
+Scala
+:  @@snip [ShoppingCartServer.scala](/samples/grpc/shopping-cart-service-scala/src/main/scala/shopping/cart/ShoppingCartServer.scala) { #startServer }
+
+Java
+:  @@snip [ShoppingCartServer.java](/samples/grpc/shopping-cart-service-java/src/main/java/shopping/cart/ShoppingCartServer.java) { #startServer }
 
 The Pekko HTTP server must be running with HTTP/2. This is the default since Pekko HTTP 2.0.0.
 
@@ -139,9 +163,21 @@ Tags are typically used for the filters, so first an example of how to tag event
 based on total quantity of the shopping cart, i.e. the state of the cart. The tags are included in the
 @apidoc[pekko.persistence.query.typed.EventEnvelope].
 
+Scala
+:  @@snip [ShoppingCart.scala](/samples/grpc/shopping-cart-service-scala/src/main/scala/shopping/cart/ShoppingCart.scala) { #tags }
+
+Java
+:  @@snip [ShoppingCart.java](/samples/grpc/shopping-cart-service-java/src/main/java/shopping/cart/ShoppingCart.java) { #tags }
+
 ### Producer defined filter
 
 The producer may define a filter function on the `EventProducerSource`.
+
+Scala
+:  @@snip [PublishEvents.scala](/samples/grpc/shopping-cart-service-scala/src/main/scala/shopping/cart/PublishEvents.scala) { #withProducerFilter }
+
+Java
+:  @@snip [PublishEvents.java](/samples/grpc/shopping-cart-service-java/src/main/java/shopping/cart/PublishEvents.java) { #withProducerFilter }
 
 In this example the decision is based on tags, but the filter function can use anything in the
 @apidoc[pekko.persistence.query.typed.EventEnvelope] parameter or the event itself. Here, the entity sets the tag based
@@ -249,6 +285,12 @@ again when another `GrpcReadJournal` is created.
 
 A filter that changes during the life of the consumer is updated with the @apidoc[ConsumerFilter] extension.
 
+Scala
+:  @@snip [ShoppingCartEventConsumer.scala](/samples/grpc/shopping-analytics-service-scala/src/main/scala/shopping/analytics/ShoppingCartEventConsumer.scala) { #update-filter }
+
+Java
+:  @@snip [ShoppingCartEventConsumer.java](/samples/grpc/shopping-analytics-service-java/src/main/java/shopping/analytics/ShoppingCartEventConsumer.java) { #update-filter }
+
 Note that the `streamId` must match what is used when initializing the `GrpcReadJournal`, which by default is from
 the config property `pekko.projection.grpc.consumer.stream-id`.
 
@@ -324,8 +366,18 @@ stream id for consumers that need the original event history.
 
 ## Sample projects
 
-Source code and build files for complete sample projects can be found in `apache/pekko-projection` GitHub repository.
+The @ref:[Distributed Cluster Guide](distributed-cluster/guide/2-service-to-service.md) explains the sample projects step by step.
+Source code and build files for the complete sample projects can be found in the `apache/pekko-projection` GitHub repository.
 
+Java:
+
+* [Producer service: shopping-cart-service-java](https://github.com/apache/pekko-projection/tree/main/samples/grpc/shopping-cart-service-java)
+* [Consumer service: shopping-analytics-service-java](https://github.com/apache/pekko-projection/tree/main/samples/grpc/shopping-analytics-service-java)
+
+Scala:
+
+* [Producer service: shopping-cart-service-scala](https://github.com/apache/pekko-projection/tree/main/samples/grpc/shopping-cart-service-scala)
+* [Consumer service: shopping-analytics-service-scala](https://github.com/apache/pekko-projection/tree/main/samples/grpc/shopping-analytics-service-scala)
 
 ## Security
 
@@ -365,6 +417,8 @@ probably reading at the tail of the same event stream.
 ### Consumer configuration
 
 The `client` section in the configuration defines where the producer is running. It is an @extref:[Apache Pekko gRPC configuration](pekko-grpc:client/configuration.html#by-configuration) with several connection options.
+
+@@snip [grpc.conf](/samples/grpc/shopping-analytics-service-scala/src/main/resources/grpc.conf) { #consumer-config }
 
 ### Reference configuration
 

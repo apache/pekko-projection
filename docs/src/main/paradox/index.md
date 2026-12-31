@@ -31,6 +31,7 @@
 * [gRPC](grpc.md)
 * [gRPC Producer Push](grpc-producer-push.md)
 * [Replicated Event Sourcing over gRPC](grpc-replicated-event-sourcing-transport.md)
+* [Distributed Cluster](distributed-cluster/index.md)
 * [Management](management.md)
 * [Testing](testing.md)
 * [Classic](classic.md)

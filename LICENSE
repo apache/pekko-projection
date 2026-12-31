@@ -199,3 +199,19 @@
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+---------------
+
+The sample projects in these directories are derived from Akka samples by Lightbend
+<https://github.com/akka/akka-projection>, which were released into the public domain
+under CC0 1.0 Universal:
+
+- samples/grpc/shopping-analytics-service-java
+- samples/grpc/shopping-analytics-service-scala
+- samples/grpc/shopping-cart-service-java
+- samples/grpc/shopping-cart-service-scala
+- samples/replicated/shopping-cart-service-java
+- samples/replicated/shopping-cart-service-scala
+
+The files in these directories are licensed under CC0 1.0 Universal. See the LICENSE file
+in each directory and <https://creativecommons.org/publicdomain/zero/1.0/>.
