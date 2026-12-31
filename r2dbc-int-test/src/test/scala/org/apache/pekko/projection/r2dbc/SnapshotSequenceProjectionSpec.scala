@@ -31,7 +31,7 @@ import org.apache.pekko.persistence.query.typed.EventEnvelope
 import org.apache.pekko.persistence.r2dbc.query.scaladsl.R2dbcReadJournal
 import org.apache.pekko.persistence.typed.{ PersistenceId, SnapshotCompleted }
 import org.apache.pekko.persistence.typed.scaladsl.{ Effect, EventSourcedBehavior }
-import org.apache.pekko.projection.ProjectionId
+import org.apache.pekko.projection.{ ProjectionBehavior, ProjectionId }
 import org.apache.pekko.projection.eventsourced.scaladsl.EventSourcedProvider
 import org.apache.pekko.projection.r2dbc.scaladsl.{ R2dbcHandler, R2dbcProjection, R2dbcSession }
 import org.apache.pekko.stream.KillSwitches
@@ -63,18 +63,33 @@ class SnapshotSequenceProjectionSpec
 
   private val maxWait = 15.seconds
 
+  /** A slice with (at least) two persistence ids of the entity type. */
+  private def sliceWithTwoPids(entity: String): (Int, PersistenceId, PersistenceId) = {
+    val persistence = Persistence(system)
+    // With more ids than slices, at least one pair shares a slice.
+    val bySlice = (0 to persistence.numberOfSlices).map(n => PersistenceId(entity, n.toString))
+      .groupBy(pid => persistence.sliceForPersistenceId(pid.id))
+    val (slice, peers) = bySlice.iterator.find(_._2.size >= 2).get
+    (slice, peers(0), peers(1))
+  }
+
+  private def storedOffsets(id: ProjectionId): Seq[(String, Long)] =
+    Await.result(R2dbcSession.withSession(system) { s =>
+        val offsetTable = R2dbcProjectionSettings(system).timestampOffsetTableWithSchema
+        // Literals instead of bind parameters, because the placeholder syntax depends on the dialect.
+        val query = s.createStatement(
+          s"SELECT persistence_id, seq_nr FROM $offsetTable " +
+          s"WHERE projection_name = '${id.name}' AND projection_key = '${id.key}'")
+        s.select(query)(r => (r.get(0, classOf[String]), r.get(1, classOf[java.lang.Long]).longValue))
+      }, maxWait)
+
   "An exactly-once projection starting from a snapshot" must {
     for (seqNr <- Seq(1L, 3L)) {
       s"pass the state at sequence $seqNr to the handler and commit its offset" in {
         val entity = "SnapshotSequence-" + UUID.randomUUID()
         val id = ProjectionId(entity, "test")
-        val persistence = Persistence(system)
-        // With more ids than slices, at least one pair shares a slice. The tail does not depend on the snapshot pid.
-        val bySlice = (0 to persistence.numberOfSlices).map(n => PersistenceId(entity, n.toString))
-          .groupBy(pid => persistence.sliceForPersistenceId(pid.id))
-        val (slice, peers) = bySlice.iterator.find(_._2.size >= 2).get
-        val snapshotPid = peers(0)
-        val tailPid = peers(1)
+        // The tail does not depend on the snapshot pid.
+        val (slice, snapshotPid, tailPid) = sliceWithTwoPids(entity)
 
         val snapshots = createTestProbe[Long]()
         val ack = createTestProbe[Done]()
@@ -106,14 +121,7 @@ class SnapshotSequenceProjectionSpec
             })
         val ((stopped, kill), stream) = projection.mappedSource()
           .viaMat(KillSwitches.single)(Keep.both).toMat(Sink.ignore)(Keep.both).run()
-        def offsets() = Await.result(R2dbcSession.withSession(system) { s =>
-            val offsetTable = R2dbcProjectionSettings(system).timestampOffsetTableWithSchema
-            // Literals instead of bind parameters, because the placeholder syntax depends on the dialect.
-            val query = s.createStatement(
-              s"SELECT persistence_id, seq_nr FROM $offsetTable " +
-              s"WHERE projection_name = '${id.name}' AND projection_key = '${id.key}'")
-            s.select(query)(r => (r.get(0, classOf[String]), r.get(1, classOf[java.lang.Long]).longValue))
-          }, maxWait)
+        def offsets() = storedOffsets(id)
         try {
           handled.expectMessage(maxWait, (tailPid.id, 1L, "tail"))
           // A handler callback alone is not commit evidence. Wait for the independent tail's durable checkpoint.
@@ -131,6 +139,69 @@ class SnapshotSequenceProjectionSpec
           offsets().toSet shouldBe Set((snapshotPid.id, seqNr), (snapshotPid.id, seqNr + 1L), (tailPid.id, 1L))
         }
       }
+    }
+
+    "accept a newer snapshot that skips sequence numbers when restarted from a stored offset" in {
+      val entity = "SnapshotRestart-" + UUID.randomUUID()
+      val id = ProjectionId(entity, "test")
+      val (slice, snapshotPid, plainPid) = sliceWithTwoPids(entity)
+
+      val snapshots = createTestProbe[Long]()
+      val ack = createTestProbe[Done]()
+      val snapshotWriter = spawn(writer(snapshotPid, Some(6L), snapshots.ref))
+      val plainWriter = spawn(writer(plainPid, None, snapshots.ref))
+      def write(to: ActorRef[Write], events: String*): Unit =
+        events.foreach { event =>
+          to ! Write(event, ack.ref)
+          ack.expectMessage(Done)
+        }
+
+      val handled = createTestProbe[(String, Long, String)]()
+      def startProjection(): ActorRef[ProjectionBehavior.Command] =
+        spawn(ProjectionBehavior(R2dbcProjection.exactlyOnce(id, None,
+          EventSourcedProvider.eventsBySlicesStartingFromSnapshots[String, String](
+            system, R2dbcReadJournal.Identifier, entity, slice, slice)(state => "snapshot:" + state),
+          () =>
+            new R2dbcHandler[EventEnvelope[String]] {
+              override def process(session: R2dbcSession, e: EventEnvelope[String]): Future[Done] = {
+                handled.ref ! ((e.persistenceId, e.sequenceNr, e.event))
+                Future.successful(Done)
+              }
+            })))
+      def stopProjection(projection: ActorRef[ProjectionBehavior.Command]): Unit = {
+        projection ! ProjectionBehavior.Stop
+        handled.expectTerminated(projection, maxWait)
+      }
+
+      write(snapshotWriter, "a", "b", "c")
+      write(plainWriter, "plain1")
+
+      val offsetsBeforeRestart =
+        Set((snapshotPid.id, 1L), (snapshotPid.id, 2L), (snapshotPid.id, 3L), (plainPid.id, 1L))
+      val firstRun = startProjection()
+      handled.receiveMessages(4, maxWait) shouldBe
+      Seq((snapshotPid.id, 1L, "a"), (snapshotPid.id, 2L, "b"), (snapshotPid.id, 3L, "c"), (plainPid.id, 1L, "plain1"))
+      handled.awaitAssert(storedOffsets(id).toSet shouldBe offsetsBeforeRestart, maxWait, 75.millis)
+      stopProjection(firstRun)
+
+      // While the projection is stopped the stored offset falls behind a snapshot.
+      write(snapshotWriter, "d", "e")
+      write(plainWriter, "plain2")
+      write(snapshotWriter, "f")
+      snapshots.expectMessage(6L)
+      write(snapshotWriter, "g")
+
+      val secondRun = startProjection()
+      // The snapshot replaces the events 4 to 6. The event of the other entity is older than the snapshot, but it must
+      // still be delivered, because that entity has no snapshot.
+      handled.receiveMessages(3, maxWait) shouldBe
+      Seq((snapshotPid.id, 6L, "snapshot:abcdef"), (plainPid.id, 2L, "plain2"), (snapshotPid.id, 7L, "g"))
+      handled.awaitAssert(
+        storedOffsets(id).toSet shouldBe
+        offsetsBeforeRestart ++ Set((snapshotPid.id, 6L), (plainPid.id, 2L), (snapshotPid.id, 7L)),
+        maxWait, 75.millis)
+      stopProjection(secondRun)
+      handled.expectNoMessage(100.millis)
     }
   }
 }
