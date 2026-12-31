@@ -199,6 +199,14 @@ final class R2dbcProjectionSettings private (
   def withSchema(schema: Option[String]): R2dbcProjectionSettings =
     copy(schema = schema)
 
+  /**
+   * Set the schema of the offset tables. As in the configuration, a blank schema means that no schema is used.
+   *
+   * @since 2.0.0
+   */
+  def withSchema(schema: String): R2dbcProjectionSettings =
+    copy(schema = Option(schema).filterNot(_.trim.isEmpty))
+
   def withOffsetTable(offsetTable: String): R2dbcProjectionSettings =
     copy(offsetTable = offsetTable)
 
@@ -214,17 +222,33 @@ final class R2dbcProjectionSettings private (
   def withTimeWindow(timeWindow: JDuration): R2dbcProjectionSettings =
     copy(timeWindow = timeWindow)
 
+  /** @since 2.0.0 */
+  def withTimeWindow(timeWindow: FiniteDuration): R2dbcProjectionSettings =
+    copy(timeWindow = timeWindow.toJava)
+
   def withKeepNumberOfEntries(keepNumberOfEntries: Int): R2dbcProjectionSettings =
     copy(keepNumberOfEntries = keepNumberOfEntries)
 
   def withEvictInterval(evictInterval: JDuration): R2dbcProjectionSettings =
     copy(evictInterval = evictInterval)
 
+  /** @since 2.0.0 */
+  def withEvictInterval(evictInterval: FiniteDuration): R2dbcProjectionSettings =
+    copy(evictInterval = evictInterval.toJava)
+
   def withDeleteInterval(deleteInterval: JDuration): R2dbcProjectionSettings =
     copy(deleteInterval = deleteInterval)
 
+  /** @since 2.0.0 */
+  def withDeleteInterval(deleteInterval: FiniteDuration): R2dbcProjectionSettings =
+    copy(deleteInterval = deleteInterval.toJava)
+
   def withLogDbCallsExceeding(logDbCallsExceeding: FiniteDuration): R2dbcProjectionSettings =
     copy(logDbCallsExceeding = logDbCallsExceeding)
+
+  /** @since 2.0.0 */
+  def withLogDbCallsExceeding(logDbCallsExceeding: JDuration): R2dbcProjectionSettings =
+    copy(logDbCallsExceeding = logDbCallsExceeding.toScala)
 
   def withWarnAboutFilteredEventsInFlow(warnAboutFilteredEventsInFlow: Boolean): R2dbcProjectionSettings =
     copy(warnAboutFilteredEventsInFlow = warnAboutFilteredEventsInFlow)

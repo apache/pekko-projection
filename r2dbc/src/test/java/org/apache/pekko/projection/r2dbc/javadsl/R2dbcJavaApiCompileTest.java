@@ -19,6 +19,7 @@ package org.apache.pekko.projection.r2dbc.javadsl;
 
 import io.r2dbc.spi.Readable;
 import io.r2dbc.spi.Statement;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -34,6 +35,7 @@ import org.apache.pekko.projection.javadsl.ExactlyOnceProjection;
 import org.apache.pekko.projection.javadsl.GroupedProjection;
 import org.apache.pekko.projection.javadsl.Handler;
 import org.apache.pekko.projection.javadsl.SourceProvider;
+import org.apache.pekko.projection.r2dbc.R2dbcProjectionSettings;
 
 /**
  * Compile only. Verifies that the Java API accepts functions, suppliers and collections that are
@@ -99,6 +101,15 @@ public class R2dbcJavaApiCompileTest {
     BiFunction<Object, CharSequence, CompletableFuture<Done>> process =
         (session, envelope) -> CompletableFuture.completedFuture(Done.getInstance());
     return R2dbcHandler.fromFunction(process);
+  }
+
+  public static R2dbcProjectionSettings settings(ActorSystem<?> system) {
+    return R2dbcProjectionSettings.create(system)
+        .withSchema("my_schema")
+        .withTimeWindow(Duration.ofMinutes(5))
+        .withEvictInterval(Duration.ofSeconds(10))
+        .withDeleteInterval(Duration.ofMinutes(1))
+        .withLogDbCallsExceeding(Duration.ofMillis(300));
   }
 
   public static void session(ActorSystem<?> system, R2dbcSession session, Statement statement) {
