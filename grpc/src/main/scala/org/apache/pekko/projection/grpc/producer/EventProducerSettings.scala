@@ -43,6 +43,20 @@ object EventProducerSettings {
         if (config.hasPath("keep-alive-interval")) config.getDuration("keep-alive-interval").toScala
         else DefaultKeepAliveInterval)
   }
+
+  /**
+   * Java API: From the configuration `pekko.projection.grpc.producer`
+   *
+   * @since 2.0.0
+   */
+  def create(system: ActorSystem[?]): EventProducerSettings = apply(system)
+
+  /**
+   * Java API: From configuration with the same structure as `pekko.projection.grpc.producer`
+   *
+   * @since 2.0.0
+   */
+  def create(config: Config): EventProducerSettings = apply(config)
 }
 
 @ApiMayChange

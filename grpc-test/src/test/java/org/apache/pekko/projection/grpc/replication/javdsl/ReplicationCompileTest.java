@@ -128,7 +128,7 @@ public class ReplicationCompileTest {
                 MyCommand.class,
                 "my-entity",
                 ReplicaId.apply("DCA"),
-                EventProducerSettings.apply(system),
+                EventProducerSettings.create(system),
                 otherReplicas,
                 Duration.ofSeconds(10),
                 // parallel updates
@@ -158,7 +158,7 @@ public class ReplicationCompileTest {
                 MyCommand.class,
                 "my-entity",
                 ReplicaId.apply("DCA"),
-                EventProducerSettings.apply(system),
+                EventProducerSettings.create(system),
                 wildcardReplicas,
                 Duration.ofSeconds(10),
                 8,
