@@ -47,7 +47,7 @@ public class EventProducerPushCompileTest {
                 "entityTypeName",
                 "stream-id",
                 Transformation.identity(),
-                EventProducerSettings.apply(system)),
+                EventProducerSettings.create(system)),
             grpcClientSettings);
 
     SourceProvider<Offset, EventEnvelope<String>> eventSource =

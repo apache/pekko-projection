@@ -61,12 +61,12 @@ public class ProducerCompileTest {
 
     EventProducerSource source =
         new EventProducerSource(
-                "ShoppingCart", "cart", synchronousEnvelope, EventProducerSettings.apply(system))
+                "ShoppingCart", "cart", synchronousEnvelope, EventProducerSettings.create(system))
             .withProducerFilter((EventEnvelope<Integer> env) -> env.event().doubleValue() > 0.0);
 
     EventProducerSource topicSource =
         new EventProducerSource(
-                "ShoppingCart", "cart", transformation, EventProducerSettings.apply(system))
+                "ShoppingCart", "cart", transformation, EventProducerSettings.create(system))
             .withTopicProducerFilter("shop/+/cart");
 
     Function<HttpRequest, CompletionStage<HttpResponse>> eventProducerService =
@@ -113,7 +113,7 @@ public class ProducerCompileTest {
     java.util.function.Predicate<Object> producerFilter = envelope -> true;
     EventProducerSource source =
         new EventProducerSource(
-                "ShoppingCart", "cart", transformation, EventProducerSettings.apply(system))
+                "ShoppingCart", "cart", transformation, EventProducerSettings.create(system))
             .<Integer>withProducerFilter(producerFilter);
 
     Optional<EventProducerInterceptor> pretypedInterceptor = Optional.of(interceptor);
@@ -130,7 +130,8 @@ public class ProducerCompileTest {
             "ShoppingCart",
             "cart-restored",
             Transformation.identity(),
-            EventProducerSettings.apply(system),
+            EventProducerSettings.create(
+                system.settings().config().getConfig("pekko.projection.grpc.producer")),
             envelope -> true)
         .withStartingFromSnapshots((Integer count) -> "cart restored: " + count)
         .<Integer, CharSequence>withStartingFromSnapshots(transform)
