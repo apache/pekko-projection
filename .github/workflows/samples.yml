@@ -1,0 +1,85 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# license agreements; and to You under the Apache License, version 2.0:
+#
+#   https://www.apache.org/licenses/LICENSE-2.0
+#
+# This file is part of the Apache Pekko project, which was derived from Akka.
+#
+
+name: Samples
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    tags-ignore: [ v.* ]
+
+permissions:
+  contents: read
+
+jobs:
+  classify-pr:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/classify-root-readme.yml
+
+  test:
+    needs: classify-pr
+    if: >-
+      ${{ always() && !cancelled() &&
+          github.repository == 'apache/pekko-projection' &&
+          (github.event_name != 'pull_request' ||
+           needs.classify-pr.result != 'success' ||
+           needs.classify-pr.outputs.docs_only != 'true') }}
+    name: Test samples
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Checkout GitHub merge
+        if: github.event.pull_request
+        run: |-
+          git fetch origin pull/${{ github.event.pull_request.number }}/merge:scratch
+          git checkout scratch
+
+      - name: Cache Coursier cache
+        uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: 17
+          distribution: temurin
+
+      - name: Install sbt
+        uses: sbt/setup-sbt@9491e4c02f17d1c7117b88ca1d882a6eb61c1895 # v1.6.1
+
+      # the samples are separate builds, that use the published artifacts
+      - name: Publish artifacts locally
+        run: |-
+          sbt 'set ThisBuild / version := "2.0.0-LOCAL"' \
+            core/publishLocal eventsourced/publishLocal testkit/publishLocal grpc/publishLocal r2dbc/publishLocal \
+            core/publishM2 eventsourced/publishM2 testkit/publishM2 grpc/publishM2 r2dbc/publishM2
+
+      - name: Run the unit tests of the samples
+        run: |-
+          (cd samples/grpc/shopping-cart-service-scala && sbt -Dpekko-projection.version=2.0.0-LOCAL test)
+          (cd samples/grpc/shopping-cart-service-java && mvn -B -ntp -Dpekko-projection.version=2.0.0-LOCAL test)
+
+      - name: Run the gRPC Scala samples end-to-end
+        run: scripts/samples-e2e-test.sh grpc scala 2.0.0-LOCAL
+
+      - name: Run the gRPC Java samples end-to-end
+        run: scripts/samples-e2e-test.sh grpc java 2.0.0-LOCAL
+
+      - name: Run the replicated Scala sample end-to-end
+        run: scripts/samples-e2e-test.sh replicated scala 2.0.0-LOCAL
+
+      - name: Run the replicated Java sample end-to-end
+        run: scripts/samples-e2e-test.sh replicated java 2.0.0-LOCAL

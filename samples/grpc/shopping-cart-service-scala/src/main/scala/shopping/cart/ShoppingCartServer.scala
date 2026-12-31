@@ -1,0 +1,106 @@
+/*
+ * SPDX-License-Identifier: CC0-1.0
+ *
+ * Derived from an Akka sample by Lightbend, which was released under CC0 1.0 (public domain).
+ */
+
+package shopping.cart
+
+//#startServer
+import scala.concurrent.ExecutionContext
+import scala.concurrent.Future
+import scala.concurrent.duration._
+import scala.util.Failure
+import scala.util.Success
+
+import org.apache.pekko
+import pekko.actor.typed.ActorSystem
+import pekko.grpc.scaladsl.ServerReflection
+import pekko.grpc.scaladsl.ServiceHandler
+import pekko.http.scaladsl.Http
+import pekko.http.scaladsl.model.HttpRequest
+import pekko.http.scaladsl.model.HttpResponse
+
+//#startServer
+
+//#startServer
+object ShoppingCartServer {
+
+  def start(
+      interface: String,
+      port: Int,
+      system: ActorSystem[?],
+      grpcService: proto.ShoppingCartService,
+      eventProducerService: PartialFunction[HttpRequest, Future[HttpResponse]])
+      : Unit = {
+    implicit val sys: ActorSystem[?] = system
+    implicit val ec: ExecutionContext =
+      system.executionContext
+
+    val service: HttpRequest => Future[HttpResponse] =
+      ServiceHandler.concatOrNotFound(
+        eventProducerService,
+        proto.ShoppingCartServiceHandler.partial(grpcService),
+        // ServerReflection enabled to support grpcurl without import-path and proto parameters
+        ServerReflection.partial(List(proto.ShoppingCartService)))
+
+    val bound =
+      Http()
+        .newServerAt(interface, port)
+        .bind(service)
+        .map(_.addToCoordinatedShutdown(3.seconds))
+
+    bound.onComplete {
+      case Success(binding) =>
+        val address = binding.localAddress
+        system.log.info(
+          "Shopping online at gRPC server {}:{}",
+          address.getHostString,
+          address.getPort)
+      case Failure(ex) =>
+        system.log.error("Failed to bind gRPC endpoint, terminating system", ex)
+        system.terminate()
+    }
+  }
+
+  // #startServer
+  // sample without event producer for Pekko Distributed Cluster docs, initial step
+  // #startServerNoPublish
+  def start(
+      interface: String,
+      port: Int,
+      system: ActorSystem[?],
+      grpcService: proto.ShoppingCartService): Unit = {
+    implicit val sys: ActorSystem[?] = system
+    implicit val ec: ExecutionContext =
+      system.executionContext
+
+    val service: HttpRequest => Future[HttpResponse] =
+      ServiceHandler.concatOrNotFound(
+        proto.ShoppingCartServiceHandler.partial(grpcService),
+        // ServerReflection enabled to support grpcurl without import-path and proto parameters
+        ServerReflection.partial(List(proto.ShoppingCartService)))
+
+    val bound =
+      Http()
+        .newServerAt(interface, port)
+        .bind(service)
+        .map(_.addToCoordinatedShutdown(3.seconds))
+
+    bound.onComplete {
+      case Success(binding) =>
+        val address = binding.localAddress
+        system.log.info(
+          "Shopping online at gRPC server {}:{}",
+          address.getHostString,
+          address.getPort)
+      case Failure(ex) =>
+        system.log.error("Failed to bind gRPC endpoint, terminating system", ex)
+        system.terminate()
+    }
+  }
+  // #startServerNoPublish
+  // #startServer
+
+}
+//#startServer

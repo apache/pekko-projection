@@ -1,0 +1,22 @@
+/*
+ * SPDX-License-Identifier: CC0-1.0
+ *
+ * Derived from an Akka sample by Lightbend, which was released under CC0 1.0 (public domain).
+ */
+
+syntax = "proto3";
+
+package shoppingcart;
+
+// Events published to external services
+
+
+message ItemQuantityAdjusted {
+    string cartId = 1;
+    string itemId = 2;
+    int32 quantity = 3;
+}
+
+message CheckedOut {
+    string cartId = 1;
+}

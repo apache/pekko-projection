@@ -109,6 +109,12 @@ event sourced behavior. Its `setup` method provides a @apidoc[ReplicationContext
 which will then be configured for replication. The behavior factory can be composed with other behavior factories, if
 access to the actor context or timers are needed.
 
+Scala
+:  @@snip [ShoppingCart.scala](/samples/replicated/shopping-cart-service-scala/src/main/scala/shopping/cart/ShoppingCart.scala) { #init }
+
+Java
+:  @@snip [ShoppingCart.java](/samples/replicated/shopping-cart-service-java/src/main/java/shopping/cart/ShoppingCart.java) { #init }
+
 ### Settings
 
 The @apidoc[pekko.projection.grpc.replication.*.ReplicationSettings] @scala[`apply`]@java[`create`] factory methods can
@@ -156,7 +162,21 @@ with other HTTP and gRPC routes.
 
 When there is only a single replicated entity and no other usage of Apache Pekko gRPC Projections in an application a
 convenience is provided through `createSingleServiceHandler` on @apidoc[pekko.projection.grpc.replication.*.Replication]
-which will create a single handler.
+which will create a single handler:
+
+Scala
+:  @@snip [Main.scala](/samples/replicated/shopping-cart-service-scala/src/main/scala/shopping/cart/Main.scala) { #single-service-handler }
+
+Java
+:  @@snip [Main.java](/samples/replicated/shopping-cart-service-java/src/main/java/shopping/cart/Main.java) { #single-service-handler }
+
+This can then be bound:
+
+Scala
+:  @@snip [ShoppingCartServer.scala](/samples/replicated/shopping-cart-service-scala/src/main/scala/shopping/cart/ShoppingCartServer.scala) { #bind }
+
+Java
+:  @@snip [ShoppingCartServer.java](/samples/replicated/shopping-cart-service-java/src/main/java/shopping/cart/ShoppingCartServer.java) { #bind }
 
 When multiple producers exist, all instances of @apidoc[pekko.projection.grpc.producer.EventProducerSettings] need to
 be passed at once to `EventProducer.grpcServiceHandler` to create a single producer service handling each of the event
@@ -277,7 +297,11 @@ filters on both sides. That is not handled automatically.
 
 ## Sample projects
 
-Source code and build files for complete sample projects can be found in the `apache/pekko-projection` GitHub repository.
+The @ref:[Distributed Cluster Guide](distributed-cluster/guide/3-active-active.md) explains the sample projects step by step.
+Source code and build files for the complete sample projects can be found in the `apache/pekko-projection` GitHub repository.
+
+* Java: [shopping-cart-service-java](https://github.com/apache/pekko-projection/tree/main/samples/replicated/shopping-cart-service-java)
+* Scala: [shopping-cart-service-scala](https://github.com/apache/pekko-projection/tree/main/samples/replicated/shopping-cart-service-scala)
 
 
 ## Security
