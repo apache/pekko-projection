@@ -21,6 +21,7 @@ import pekko.persistence.query.typed.EventEnvelope
 import pekko.persistence.typed.PersistenceId
 import pekko.projection.grpc.consumer.ConsumerFilter
 import pekko.projection.grpc.internal.FilterStage.Filter
+
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpecLike
 

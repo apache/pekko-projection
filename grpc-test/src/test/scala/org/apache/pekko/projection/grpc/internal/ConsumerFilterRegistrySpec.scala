@@ -27,6 +27,7 @@ import pekko.actor.typed.TypedActorContext
 import pekko.actor.typed.scaladsl.Behaviors
 import pekko.projection.grpc.consumer.ConsumerFilter
 import pekko.projection.grpc.consumer.ConsumerFilter.ConsumerFilterSettings
+
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpecLike
 

@@ -21,6 +21,10 @@ import java.util.zip.GZIPOutputStream
 
 import scala.annotation.tailrec
 
+import com.google.protobuf.ByteString
+import com.google.protobuf.UnsafeByteOperations
+import scalapb.GeneratedMessage
+
 import org.apache.pekko
 import pekko.actor.ExtendedActorSystem
 import pekko.annotation.InternalApi
@@ -30,9 +34,6 @@ import pekko.cluster.ddata.protobuf.ReplicatedDataSerializer
 import pekko.cluster.ddata.protobuf.msg.{ ReplicatedDataMessages => rd }
 import pekko.serialization.BaseSerializer
 import pekko.serialization.SerializerWithStringManifest
-import com.google.protobuf.ByteString
-import com.google.protobuf.UnsafeByteOperations
-import scalapb.GeneratedMessage
 
 /**
  * INTERNAL API

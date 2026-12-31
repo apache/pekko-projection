@@ -38,8 +38,8 @@ import pekko.projection.grpc.internal.proto.ExcludeTags
 import pekko.projection.grpc.internal.proto.FilterCriteria
 import pekko.projection.grpc.internal.proto.FilterReq
 import pekko.projection.grpc.internal.proto.IncludeEntityIds
-import pekko.projection.grpc.internal.proto.IncludeTopics
 import pekko.projection.grpc.internal.proto.IncludeTags
+import pekko.projection.grpc.internal.proto.IncludeTopics
 import pekko.projection.grpc.internal.proto.PersistenceIdSeqNr
 import pekko.projection.grpc.internal.proto.RemoveIncludeTopics
 import pekko.projection.grpc.internal.proto.ReplayReq
@@ -53,6 +53,7 @@ import pekko.stream.scaladsl.Source
 import pekko.stream.testkit.TestPublisher
 import pekko.stream.testkit.scaladsl.TestSink
 import pekko.stream.testkit.scaladsl.TestSource
+
 import org.scalatest.wordspec.AnyWordSpecLike
 
 class FilterStageSpec extends ScalaTestWithActorTestKit("""

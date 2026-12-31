@@ -25,6 +25,7 @@ import pekko.cluster.UniqueAddress
 import pekko.cluster.ddata.SelfUniqueAddress
 import pekko.projection.grpc.consumer.ConsumerFilter
 import pekko.serialization.SerializationExtension
+
 import org.scalatest.wordspec.AnyWordSpecLike
 
 class ConsumerSerializerSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with LogCapturing {

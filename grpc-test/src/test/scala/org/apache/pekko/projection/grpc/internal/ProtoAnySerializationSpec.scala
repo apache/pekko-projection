@@ -16,6 +16,12 @@ package org.apache.pekko.projection.grpc.internal
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 
+import com.example.shoppingcart.AddLineItem
+import com.example.shoppingcart.ShoppingcartApiProto
+import com.google.protobuf.ByteString
+import com.google.protobuf.any.{ Any => ScalaPbAny }
+import com.google.protobuf.{ Any => PbAny }
+
 import org.apache.pekko
 import pekko.actor.Address
 import pekko.actor.testkit.typed.scaladsl.LogCapturing
@@ -24,12 +30,8 @@ import pekko.projection.grpc.internal.proto.TestEvent
 import pekko.projection.grpc.internal.proto.TestProto
 import pekko.serialization.SerializationExtension
 import pekko.serialization.Serializers
-import com.example.shoppingcart.AddLineItem
-import com.example.shoppingcart.ShoppingcartApiProto
-import com.google.protobuf.ByteString
+
 import org.scalatest.wordspec.AnyWordSpecLike
-import com.google.protobuf.any.{ Any => ScalaPbAny }
-import com.google.protobuf.{ Any => PbAny }
 
 class ProtoAnySerializationSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with LogCapturing {
 

@@ -13,6 +13,9 @@
 
 package org.apache.pekko.projection.grpc.replication.internal
 
+import scala.concurrent.Future
+import scala.concurrent.Promise
+
 import org.apache.pekko
 import pekko.Done
 import pekko.actor.testkit.typed.TestException
@@ -27,11 +30,9 @@ import pekko.stream.scaladsl.Keep
 import pekko.stream.scaladsl.Sink
 import pekko.stream.scaladsl.Source
 import pekko.stream.testkit.scaladsl.TestSource
+
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpecLike
-
-import scala.concurrent.Future
-import scala.concurrent.Promise
 
 class ParallelUpdatesFlowSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with Matchers {
 

@@ -13,14 +13,14 @@
 
 package org.apache.pekko.projection.grpc.replication.javadsl
 
+import java.util.Optional
+
 import org.apache.pekko
 import pekko.annotation.ApiMayChange
 import pekko.annotation.DoNotInherit
 import pekko.grpc.GrpcClientSettings
 import pekko.persistence.typed.ReplicaId
 import pekko.projection.grpc.replication.internal.ReplicaImpl
-
-import java.util.Optional
 
 @ApiMayChange
 object Replica {

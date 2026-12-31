@@ -13,16 +13,17 @@
 
 package org.apache.pekko.projection.grpc.producer.javadsl
 
+import java.util.concurrent.CompletionStage
+
+import scala.concurrent.Future
+import scala.jdk.FutureConverters._
+
 import org.apache.pekko
 import pekko.Done
 import pekko.annotation.ApiMayChange
 import pekko.grpc.internal.JavaMetadataImpl
 import pekko.grpc.javadsl.Metadata
 import pekko.grpc.scaladsl
-
-import java.util.concurrent.CompletionStage
-import scala.jdk.FutureConverters._
-import scala.concurrent.Future
 
 /**
  * Interceptor allowing for example authentication/authorization of incoming requests to consume a specific stream.

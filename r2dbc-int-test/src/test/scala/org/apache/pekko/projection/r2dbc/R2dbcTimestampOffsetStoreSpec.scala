@@ -20,6 +20,8 @@ import java.util.UUID
 import scala.concurrent.Future
 import scala.concurrent.duration._
 
+import io.r2dbc.proxy.ProxyConnectionFactory
+
 import org.apache.pekko
 import pekko.Done
 import pekko.actor.testkit.typed.scaladsl.LogCapturing
@@ -41,10 +43,12 @@ import pekko.projection.r2dbc.internal.R2dbcOffsetStore
 import pekko.projection.r2dbc.internal.R2dbcOffsetStore.Pid
 import pekko.projection.r2dbc.internal.R2dbcOffsetStore.SeqNr
 import pekko.projection.r2dbc.internal.R2dbcProjectionImpl
-import com.typesafe.config.ConfigFactory
-import io.r2dbc.proxy.ProxyConnectionFactory
+
 import org.scalatest.wordspec.AnyWordSpecLike
+
 import org.slf4j.LoggerFactory
+
+import com.typesafe.config.ConfigFactory
 
 object R2dbcTimestampOffsetStoreSpec {
   class TestTimestampSourceProvider(override val minSlice: Int, override val maxSlice: Int, clock: TestClock)

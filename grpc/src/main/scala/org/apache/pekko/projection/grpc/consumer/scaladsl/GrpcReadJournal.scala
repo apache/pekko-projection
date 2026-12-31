@@ -19,6 +19,10 @@ import java.util.concurrent.TimeUnit
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 
+import com.google.protobuf.Descriptors
+import com.google.protobuf.timestamp.Timestamp
+import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder
+
 import org.apache.pekko
 import pekko.Done
 import pekko.NotUsed
@@ -67,12 +71,11 @@ import pekko.projection.internal.CanTriggerReplay
 import pekko.stream.OverflowStrategy
 import pekko.stream.scaladsl.Source
 import pekko.util.Timeout
-import com.google.protobuf.Descriptors
-import com.google.protobuf.timestamp.Timestamp
-import com.typesafe.config.Config
-import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder
+
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
+
+import com.typesafe.config.Config
 
 @ApiMayChange
 object GrpcReadJournal {

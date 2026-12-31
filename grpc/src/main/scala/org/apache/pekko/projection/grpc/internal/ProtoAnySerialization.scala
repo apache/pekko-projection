@@ -17,14 +17,6 @@ import scala.collection.concurrent.TrieMap
 import scala.jdk.CollectionConverters._
 import scala.util.Try
 
-import org.apache.pekko
-import pekko.actor.typed.ActorSystem
-import pekko.actor.typed.scaladsl.LoggerOps
-import pekko.annotation.InternalApi
-import pekko.persistence.SerializedEvent
-import pekko.remote.serialization.ProtobufSerializer
-import pekko.serialization.SerializationExtension
-import pekko.serialization.Serializers
 import com.google.common.base.CaseFormat
 import com.google.protobuf.ByteString
 import com.google.protobuf.Descriptors
@@ -33,8 +25,18 @@ import com.google.protobuf.Parser
 import com.google.protobuf.any.{ Any => ScalaPbAny }
 import com.google.protobuf.{ Any => JavaPbAny }
 import com.google.protobuf.{ Any => PbAny }
-import org.slf4j.LoggerFactory
 import scalapb.options.Scalapb
+
+import org.apache.pekko
+import pekko.actor.typed.ActorSystem
+import pekko.actor.typed.scaladsl.LoggerOps
+import pekko.annotation.InternalApi
+import pekko.persistence.SerializedEvent
+import pekko.remote.serialization.ProtobufSerializer
+import pekko.serialization.SerializationExtension
+import pekko.serialization.Serializers
+
+import org.slf4j.LoggerFactory
 
 /**
  * INTERNAL API

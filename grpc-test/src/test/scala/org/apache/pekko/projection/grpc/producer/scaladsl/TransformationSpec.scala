@@ -15,14 +15,15 @@ package org.apache.pekko.projection.grpc.producer.scaladsl
 
 import java.util.Optional
 
+import scala.concurrent.{ Future, Promise }
+
 import org.apache.pekko
 import pekko.persistence.query.typed.EventEnvelope
 import pekko.projection.grpc.producer.scaladsl.EventProducer.Transformation
+
 import org.scalatest.concurrent.ScalaFutures
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
-
-import scala.concurrent.{ Future, Promise }
 
 class TransformationSpec extends AnyWordSpec with Matchers with ScalaFutures {
 

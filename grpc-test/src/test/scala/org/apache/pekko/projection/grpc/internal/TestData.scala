@@ -13,12 +13,12 @@
 
 package org.apache.pekko.projection.grpc.internal
 
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+
 import org.apache.pekko
 import pekko.persistence.typed.PersistenceId
 import pekko.projection.ProjectionId
-
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
 
 object TestData {
   private val start =

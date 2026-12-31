@@ -19,11 +19,13 @@ package org.apache.pekko.projection.grpc.consumer.scaladsl
 
 import java.time.Instant
 
+import com.google.protobuf.timestamp.Timestamp
+
 import org.apache.pekko
 import pekko.persistence.query.TimestampOffset
 import pekko.projection.grpc.internal.proto
 import pekko.projection.grpc.internal.proto.PersistenceIdSeqNr
-import com.google.protobuf.timestamp.Timestamp
+
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpecLike
 

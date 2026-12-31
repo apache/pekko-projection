@@ -13,6 +13,10 @@
 
 package org.apache.pekko.projection.grpc.replication.internal
 
+import java.util.Optional
+
+import scala.jdk.OptionConverters._
+
 import org.apache.pekko
 import pekko.annotation.InternalApi
 import pekko.grpc.GrpcClientSettings
@@ -20,9 +24,6 @@ import pekko.grpc.internal.JavaMetadataImpl
 import pekko.persistence.typed.ReplicaId
 import pekko.projection.grpc.replication.javadsl.{ Replica => JReplica }
 import pekko.projection.grpc.replication.scaladsl.{ Replica => SReplica }
-
-import java.util.Optional
-import scala.jdk.OptionConverters._
 
 /**
  * INTERNAL API

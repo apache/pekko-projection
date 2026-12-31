@@ -19,6 +19,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+
 import scala.annotation.tailrec
 import scala.collection.immutable
 import scala.concurrent.Await
@@ -26,6 +27,8 @@ import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 import scala.concurrent.Promise
 import scala.concurrent.duration._
+
+import io.r2dbc.spi.R2dbcException
 
 import org.apache.pekko
 import pekko.Done
@@ -71,10 +74,12 @@ import pekko.projection.testkit.scaladsl.TestSourceProvider
 import pekko.stream.scaladsl.FlowWithContext
 import pekko.stream.scaladsl.Source
 import pekko.stream.testkit.TestSubscriber
-import com.typesafe.config.ConfigFactory
-import io.r2dbc.spi.R2dbcException
+
 import org.scalatest.wordspec.AnyWordSpecLike
+
 import org.slf4j.LoggerFactory
+
+import com.typesafe.config.ConfigFactory
 
 object R2dbcTimestampOffsetProjectionSpec {
 

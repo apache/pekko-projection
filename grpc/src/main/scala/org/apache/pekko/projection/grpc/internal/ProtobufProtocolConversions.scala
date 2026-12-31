@@ -18,6 +18,9 @@ import scala.concurrent.Future
 import scala.util.Success
 import scala.util.control.NonFatal
 
+import com.google.protobuf.any.{ Any => ScalaPbAny }
+import com.google.protobuf.timestamp.Timestamp
+
 import org.apache.pekko
 import pekko.annotation.InternalApi
 import pekko.persistence.query.TimestampOffset
@@ -46,8 +49,6 @@ import pekko.projection.grpc.internal.proto.RemoveIncludeRegexEntityIds
 import pekko.projection.grpc.internal.proto.RemoveIncludeTags
 import pekko.projection.grpc.internal.proto.RemoveIncludeTopics
 import pekko.projection.grpc.producer.scaladsl.EventProducer.Transformation
-import com.google.protobuf.any.{ Any => ScalaPbAny }
-import com.google.protobuf.timestamp.Timestamp
 
 /**
  * INTERNAL API
