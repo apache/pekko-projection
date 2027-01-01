@@ -101,6 +101,7 @@ object Dependencies {
     val h2Driver = "com.h2database" % "h2" % Versions.h2Driver % "test"
     val postgresDriver = "org.postgresql" % "postgresql" % "42.7.15" % "test"
     val mysqlDriver = "com.mysql" % "mysql-connector-j" % "26.10.0" % "test"
+    val mariadbDriver = "org.mariadb.jdbc" % "mariadb-java-client" % "4.0.0" % "test"
     val msSQLServerDriver = "com.microsoft.sqlserver" % "mssql-jdbc" % "13.6.3.jre11" % "test"
     val oracleDriver = "com.oracle.ojdbc" % "ojdbc8" % "19.3.0.0" % "test"
 
@@ -112,6 +113,8 @@ object Dependencies {
       "org.testcontainers" % "testcontainers-postgresql" % Versions.testContainers % "test"
     val mysqlContainer =
       "org.testcontainers" % "testcontainers-mysql" % Versions.testContainers % "test"
+    val mariadbContainer =
+      "org.testcontainers" % "testcontainers-mariadb" % Versions.testContainers % "test"
     val msSQLServerContainer =
       "org.testcontainers" % "testcontainers-mssqlserver" % Versions.testContainers % "test"
 
@@ -189,6 +192,8 @@ object Dependencies {
       Test.postgresContainer,
       Test.mysqlDriver,
       Test.mysqlContainer,
+      Test.mariadbDriver,
+      Test.mariadbContainer,
       Test.msSQLServerDriver,
       Test.msSQLServerContainer,
       Test.oracleDriver,
