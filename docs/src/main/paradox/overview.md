@@ -20,18 +20,60 @@ As the source you can select from:
 * @ref:[Events from Apache Pekko Persistence](eventsourced.md)
 * @ref:[State changes from Apache Pekko Persistence](durable-state.md)
 * @ref:[Messages from Kafka](kafka.md)
+* @ref:[Events from another service over gRPC](grpc.md)
 * Building your own @apidoc[SourceProvider]
 
 For the offset storage you can select from:
 
+* @ref:[Offset in a relational DB with R2DBC](r2dbc.md)
 * @ref:[Offset in Cassandra](cassandra.md)
 * @ref:[Offset in a relational DB with JDBC](jdbc.md)
-* @ref:[Offset in a relational DB with Slick](slick.md) (community-driven module)
+* @ref:[Offset in a relational DB with Slick](slick.md) (community-driven module, deprecated)
 
 Those building blocks are assembled into a `Projection`. You can have many instances of it
 @ref:[automatically distributed and run](running.md) in an Apache Pekko Cluster.
 
 To see a complete example of an Apache Pekko Projections implementation review the @ref:[Getting Started Guide](getting-started/index.md).
+
+## Comparing the sources
+
+| Source | Provided by | Changing the number of projection instances |
+|--------|-------------|---------------------------------------------|
+| @ref:[`eventsByTag`](eventsourced.md#sourceprovider-for-eventsbytag) | Cassandra and JDBC journals | Limited by the number of tags, which is decided when the events are written |
+| @ref:[`eventsBySlices`](eventsourced.md#sourceprovider-for-eventsbyslices) | R2DBC journal | Slice ranges can be changed later |
+| @ref:[`changesByTag`](durable-state.md#sourceprovider-for-changesbytag) | JDBC durable state store | Limited by the number of tags, which is decided when the state is written |
+| @ref:[`changesBySlices`](durable-state.md#sourceprovider-for-changesbyslices) | R2DBC durable state store | Slice ranges can be changed later |
+| @ref:[Kafka](kafka.md) | Kafka topics | Limited by the number of topic partitions |
+| @ref:[gRPC](grpc.md) | `eventsBySlices` of a producer in another service | Slice ranges can be changed later |
+
+gRPC is a transport for events between services, not an offset storage. The consumer stores its offsets with the
+@ref:[R2DBC module](r2dbc.md), which is currently the only supported offset storage for it.
+
+## Comparing the offset storages
+
+| | @ref:[R2DBC](r2dbc.md) | @ref:[JDBC](jdbc.md) | @ref:[Slick](slick.md) (deprecated) | @ref:[Cassandra](cassandra.md) |
+|---|---|---|---|---|
+| exactly-once | Yes | Yes | Yes | No |
+| at-least-once | Yes | Yes | Yes | Yes |
+| at-most-once | No | No | No | Yes |
+| Handler can join the offset transaction | Yes, with `R2dbcSession` | Yes, with `JdbcSession` | Yes, with `DBIO` | No |
+| Database access | Non-blocking, except H2 | Blocking, on a dedicated dispatcher | Blocking, on the Slick thread pool | Non-blocking |
+| Detects duplicate and missing events | Yes, with slice queries | No | No | No |
+| @ref:[Mergeable offsets](kafka.md#mergeable-offset), used for Kafka | Yes | Yes | Yes | No |
+| Java API | Yes | Yes | No | Yes |
+| Databases | PostgreSQL, YugabyteDB, MySQL, MariaDB, H2 | PostgreSQL, MySQL, SQL Server, Oracle, H2 (testing) | PostgreSQL, MySQL, SQL Server, Oracle, H2 (testing) | Cassandra |
+
+exactly-once applies to changes that the handler makes in the same database transaction as the offset. A handler that
+updates another system should be idempotent, whichever offset storage is used.
+
+As a starting point:
+
+* Use R2DBC for a new application with a relational database that it supports. Together with the R2DBC journal the number
+  of projection instances can be changed later.
+* Use JDBC when the database or the libraries used by the handler require it, for example for Oracle or SQL Server.
+* Use Cassandra when the application already uses it and exactly-once is not needed.
+* Use gRPC to consume events from another service without a message broker in between. Each consumer queries the journal of
+  the producer, see @ref:[Scalability limitations](grpc.md#scalability-limitations).
 
 ## Dependencies
 
@@ -41,9 +83,11 @@ each module describes which dependency you should define in your project.
 * @ref:[Events from Apache Pekko Persistence](eventsourced.md)
 * @ref:[State changes from Apache Pekko Persistence](durable-state.md)
 * @ref:[Messages from Kafka](kafka.md)
+* @ref:[Events from another service over gRPC](grpc.md)
+* @ref:[Offset in a relational DB with R2DBC](r2dbc.md)
 * @ref:[Offset in Cassandra](cassandra.md)
 * @ref:[Offset in a relational DB with JDBC](jdbc.md)
-* @ref:[Offset in a relational DB with Slick](slick.md) (community-driven module)
+* @ref:[Offset in a relational DB with Slick](slick.md) (community-driven module, deprecated)
 
 All of them share a dependency to `pekko-projection-core`:
 
