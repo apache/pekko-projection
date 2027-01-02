@@ -42,7 +42,7 @@ The table below shows `pekko-projection-jdbc`'s direct dependencies, and the sec
 
 There are two settings that need to be set beforehand in your `application.conf` file.
 
-* `pekko.projection.jdbc.dialect` - The dialect type indicating your database of choice. Supported dialects are: `mysql-dialect`, `postgres-dialect`, `mssql-dialect`, `oracle-dialect` or `h2-dialect` (testing).
+* `pekko.projection.jdbc.dialect` - The dialect type indicating your database of choice. Supported dialects are: `mysql-dialect`, `postgres-dialect`, `mssql-dialect`, `oracle-dialect` or `h2-dialect` (testing). Use `mysql-dialect` for MariaDB.
 * `pekko.projection.jdbc.blocking-jdbc-dispatcher.thread-pool-executor.fixed-pool-size` indicating the size of the blocking JDBC dispatcher. See also @ref:[Blocking JDBC Dispatcher](#blocking-jdbc-dispatcher).
 
 ## Defining a JdbcSession
@@ -233,6 +233,9 @@ PostgreSQL
 :  @@snip [create-table-postgres.sql](/examples/src/test/resources/create-table-postgres.sql) { #create-table-postgres }
 
 MySQL
+:  @@snip [create-table-mysql.sql](/examples/src/test/resources/create-table-mysql.sql) { #create-table-mysql }
+
+MariaDB
 :  @@snip [create-table-mysql.sql](/examples/src/test/resources/create-table-mysql.sql) { #create-table-mysql }
 
 Microsoft SQL Server

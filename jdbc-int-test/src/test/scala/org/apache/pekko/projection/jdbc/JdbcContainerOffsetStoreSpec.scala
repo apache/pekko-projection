@@ -29,6 +29,7 @@ import org.scalatest.Tag
 import org.testcontainers.containers.JdbcDatabaseContainer
 import org.testcontainers.containers.OracleContainer
 import org.testcontainers.containers.startupcheck.IsRunningStartupCheckStrategy
+import org.testcontainers.mariadb.MariaDBContainer
 import org.testcontainers.mssqlserver.MSSQLServerContainer
 import org.testcontainers.mysql.MySQLContainer
 import org.testcontainers.postgresql.PostgreSQLContainer
@@ -104,6 +105,13 @@ object JdbcContainerOffsetStoreSpec {
       new MySQLContainer("mysql:9.5.0").withDatabaseName(schemaName)
   }
 
+  // MariaDB is used with the MySQL dialect
+  object MariaDBSpecConfig extends ContainerJdbcSpecConfig("mysql-dialect") {
+    val name = "MariaDB Database"
+    override def newContainer(): JdbcDatabaseContainer[?] =
+      new MariaDBContainer("mariadb:12.3.3").withDatabaseName(schemaName)
+  }
+
   object MSSQLServerSpecConfig extends ContainerJdbcSpecConfig("mssql-dialect") {
     val name = "MS SQL Server Database"
     override val tag: Tag = TestTags.FlakyDb
@@ -146,6 +154,10 @@ class PostgresJdbcOffsetStoreLegacySchemaSpec
 }
 
 class MySQLJdbcOffsetStoreSpec extends JdbcOffsetStoreSpec(JdbcContainerOffsetStoreSpec.MySQLSpecConfig) {
+  override def selectLastStatement: String = Dialect.removeQuotes(super.selectLastStatement)
+}
+
+class MariaDBJdbcOffsetStoreSpec extends JdbcOffsetStoreSpec(JdbcContainerOffsetStoreSpec.MariaDBSpecConfig) {
   override def selectLastStatement: String = Dialect.removeQuotes(super.selectLastStatement)
 }
 
